@@ -842,6 +842,7 @@ FORMATO FINAL OBRIGATÓRIO:
             text = self._extract_text_local(file_path)
             dados = self._fallback_extract_from_text(text, file_path)
             if dados:
+                dados["Metodo_Extracao"] = "local"
                 logger.warning(
                     f"CV processado com extracao local de contingencia: {file_path}"
                 )

@@ -2,13 +2,27 @@
 Mdulo para deduplicao e controle de registros duplicados
 """
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from config.mongodb import get_candidate_collection_name, get_mongodb
+from modules.cv_identity import same_person_name
 from utils.validators import Validators
 from pymongo.errors import DuplicateKeyError
 from pymongo import ReturnDocument
 
 logger = logging.getLogger(__name__)
+
+class CandidateIdentityConflict(Exception):
+    """Strong identifiers resolve to incompatible talent records."""
+
+
+def _parse_source_date(value):
+    if not value:
+        return None
+    try:
+        parsed = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
 
 class DeduplicationHandler:
     """Gerencia deduplicao e atualizao de registros"""
@@ -46,59 +60,43 @@ class DeduplicationHandler:
         return f"{proximo_numero:02d}"
 
     def find_duplicate(self, candidate_data, document_hash):
-        """
-        Procura por duplicata usando mltiplas estratgias
-        
-        Args:
-            candidate_data (dict): Dados do candidato
-            document_hash (str): Hash do documento
-            
-        Returns:
-            dict: Registro encontrado ou None
-        """
-        try:
-            # Estrategia 1: Buscar por email valido para respeitar o indice unico
-            email = Validators.normalize_email(candidate_data.get('Email', ''))
-            if email:
-                existing = self.collection.find_one({'email': email})
-                if existing:
-                    logger.info(f" Duplicata encontrada por email: {email}")
-                    return existing
+        email = Validators.normalize_email(candidate_data.get('Email'))
+        name = Validators.normalize_name(candidate_data.get('Nome', ''))
+        phone = Validators.normalize_phone(candidate_data.get('Telefone'))
+        address = candidate_data.get('Endereco', '').strip()
 
-            # Estrategia 2: Buscar por hash do documento
-            if document_hash:
-                existing = self.collection.find_one({'hash_documento': document_hash})
-                if existing:
-                    logger.info(f" Duplicata encontrada por hash: {document_hash}")
-                    return existing
-            
-            # Estratgia 3: Buscar por telefone
-            phone = Validators.normalize_phone(candidate_data.get('Telefone', ''))
-            if phone:
-                existing = self.collection.find_one({'telefone': phone})
-                if existing:
-                    logger.info(f" Duplicata encontrada por telefone: {phone}")
-                    return existing
-            
-            # Estratgia 4: Buscar por nome + endereo
-            name = Validators.normalize_name(candidate_data.get('Nome', ''))
-            address = candidate_data.get('Endereco', '').strip()
-            
-            if name and address:
-                existing = self.collection.find_one({
-                    'nome': name,
-                    'endereco': address
-                })
-                if existing:
-                    logger.info(f" Duplicata encontrada por nome + endereo: {name}")
-                    return existing
-            
-            return None
-            
-        except Exception as e:
-            logger.error(f" Erro ao procurar duplicata: {e}")
-            return None
-    
+        by_email = self.collection.find_one({'email': email}) if email else None
+        by_hash = list(self.collection.find({'$or': [
+            {'hash_documento': document_hash}, {'arquivos_originais.hash_documento': document_hash},
+        ]}).limit(2)) if document_hash else []
+        if len(by_hash) > 1 or (by_email and by_hash and by_email['_id'] != by_hash[0]['_id']):
+            raise CandidateIdentityConflict("E-mail e hash apontam para cadastros diferentes.")
+
+        existing = by_email or (by_hash[0] if by_hash else None)
+        if not existing and phone:
+            existing = self.collection.find_one({'telefone': phone})
+        if not existing and name and address:
+            existing = self.collection.find_one({'nome': name, 'endereco': address})
+        if existing:
+            stored_email = Validators.normalize_email(existing.get('email'))
+            if (not same_person_name(existing.get('nome'), name)
+                    or (email and stored_email and email != stored_email)):
+                raise CandidateIdentityConflict("O cadastro localizado apresenta identidade divergente.")
+        return existing
+
+    @staticmethod
+    def _unchanged(existing):
+        return {'status': 'sem_mudancas', 'id': str(existing['_id']), 'nome': existing.get('nome')}
+
+    @staticmethod
+    def _keep_current_document(existing, document_hash, source_date):
+        known_hashes = {existing.get('hash_documento')}
+        known_hashes.update(entry.get('hash_documento') for entry in existing.get('arquivos_originais') or [])
+        if document_hash and document_hash in known_hashes:
+            return True
+        previous, incoming = _parse_source_date(existing.get('data_origem')), _parse_source_date(source_date)
+        return bool(previous and incoming and previous > incoming)
+
     def has_changes(self, existing_data, new_data):
         """
         Verifica se h mudanas entre dados existentes e novos
@@ -160,7 +158,7 @@ class DeduplicationHandler:
             logger.error(f" Erro ao comparar dados: {e}")
             return False
     
-    def insert_candidate(self, candidate_data, document_hash, source, source_date):
+    def insert_candidate(self, candidate_data, document_hash, source, source_date, *, insert_only=False):
         """
         Insere um novo candidato
         
@@ -221,14 +219,11 @@ class DeduplicationHandler:
             
             try:
                 result = self.collection.insert_one(normalized_data)
-            except DuplicateKeyError as error:
-                key_value = (getattr(error, 'details', None) or {}).get('keyValue') or {}
-                existing = self.collection.find_one(key_value) if key_value else None
+            except DuplicateKeyError:
+                existing = self.find_duplicate(candidate_data, document_hash)
                 if existing:
-                    logger.warning(
-                        " Duplicidade detectada ao inserir; atualizando registro existente: "
-                        + str(key_value)
-                    )
+                    if insert_only or self._keep_current_document(existing, document_hash, source_date):
+                        return self._unchanged(existing)
                     return self.update_candidate(
                         existing['_id'],
                         candidate_data,
@@ -246,6 +241,8 @@ class DeduplicationHandler:
                 'nome': normalized_data['nome']
             }
             
+        except CandidateIdentityConflict:
+            raise
         except Exception as e:
             logger.error(f" Erro ao inserir candidato: {e}")
             return {'status': 'erro', 'mensagem': str(e)}
@@ -267,6 +264,10 @@ class DeduplicationHandler:
         try:
             now = datetime.now().isoformat()
             existing_doc = self.collection.find_one({'_id': existing_id}) or {}
+            if not existing_doc:
+                return {'status': 'erro', 'mensagem': 'Cadastro removido durante a atualização.'}
+            if self._keep_current_document(existing_doc, document_hash, source_date):
+                return self._unchanged(existing_doc)
             email_normalizado = Validators.normalize_email(candidate_data.get('Email', ''))
             telefone_normalizado = Validators.normalize_phone(candidate_data.get('Telefone', ''))
 
@@ -347,7 +348,12 @@ class DeduplicationHandler:
             
             # Atualizar registro
             result = self.collection.update_one(
-                {'_id': existing_id},
+                {
+                    '_id': existing_id,
+                    'hash_documento': existing_doc.get('hash_documento'),
+                    'data_origem': existing_doc.get('data_origem'),
+                    'data_atualizacao': existing_doc.get('data_atualizacao'),
+                },
                 {
                     '$set': update_data,
                     '$push': {
@@ -358,6 +364,8 @@ class DeduplicationHandler:
                     }
                 }
             )
+            if not result.matched_count:
+                return {'status': 'erro', 'mensagem': 'Cadastro alterado durante a gravação.'}
             
             logger.info(f" Candidato atualizado: {update_data.get('nome') or existing_doc.get('nome') or existing_id}")
             
@@ -400,6 +408,8 @@ class DeduplicationHandler:
             existing = self.find_duplicate(candidate_data, document_hash)
             
             if existing:
+                if self._keep_current_document(existing, document_hash, source_date):
+                    return self._unchanged(existing)
                 # Verificar se ha mudancas
                 if self.has_changes(existing, candidate_data):
                     # Atualizar registro
@@ -412,11 +422,7 @@ class DeduplicationHandler:
                     )
                 else:
                     logger.info(f" Nenhuma mudana detectada para {candidate_data.get('Nome')}")
-                    return {
-                        'status': 'sem_mudancas',
-                        'id': str(existing['_id']),
-                        'nome': existing.get('nome')
-                    }
+                    return self._unchanged(existing)
             else:
                 # Inserir novo registro
                 return self.insert_candidate(
@@ -426,6 +432,8 @@ class DeduplicationHandler:
                     source_date
                 )
             
+        except CandidateIdentityConflict as exc:
+            return {'status': 'erro', 'erro_tipo': 'conflito_identidade_cv', 'mensagem': str(exc)}
         except Exception as e:
             logger.error(f" Erro ao processar candidato: {e}")
             return {'status': 'erro', 'mensagem': str(e)}

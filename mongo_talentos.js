@@ -721,31 +721,40 @@ export async function getOriginalCurriculumFileFromMongo(identifier) {
 
   const filesCollection = db.collection(`${config.originalFilesBucket}.files`);
   const fileIds = originalFileIdsFromCurriculum(doc);
+  const candidateIds = [
+    normalizeMongoId(doc._id),
+    doc.id_controle,
+    doc.id
+  ].map((value) => String(value || '').trim()).filter(Boolean);
+  const ownedOrUnassigned = { 'metadata.candidate_id': { $in: [...candidateIds, null, ''] } };
+  const sourceOrder = { 'metadata.email_date': -1, uploadDate: -1 };
   let fileDoc = null;
 
-  if (fileIds.length) {
+  // Re-linking a historical attachment must never make it the current CV.
+  if (doc.hash_documento) {
+    fileDoc = await filesCollection.findOne({
+      ...ownedOrUnassigned,
+      'metadata.document_hash': String(doc.hash_documento).trim()
+    });
+  }
+
+  if (!fileDoc && fileIds.length) {
     fileDoc = await filesCollection
-      .find({ _id: { $in: fileIds } })
-      .sort({ uploadDate: -1 })
+      .find({ ...ownedOrUnassigned, _id: { $in: fileIds } })
+      .sort(sourceOrder)
       .limit(1)
       .next();
   }
 
   if (!fileDoc) {
-    const candidateIds = [
-      normalizeMongoId(doc._id),
-      doc.id_controle,
-      doc.id
-    ].map((value) => String(value || '').trim()).filter(Boolean);
     const or = [];
     if (candidateIds.length) or.push({ 'metadata.candidate_id': { $in: candidateIds } });
-    if (doc.hash_documento) or.push({ 'metadata.document_hash': String(doc.hash_documento).trim() });
     const exactNameRegex = escapedExactRegex(doc.nome);
     if (exactNameRegex) or.push({ 'metadata.candidate_name': exactNameRegex });
     if (or.length) {
       fileDoc = await filesCollection
-        .find({ $or: or })
-        .sort({ uploadDate: -1 })
+        .find({ ...ownedOrUnassigned, $or: or })
+        .sort(sourceOrder)
         .limit(1)
         .next();
     }
@@ -755,8 +764,8 @@ export async function getOriginalCurriculumFileFromMongo(identifier) {
     const fallbackQuery = originalFileNameFallbackQuery(doc.nome);
     if (fallbackQuery) {
       const candidates = await filesCollection
-        .find(fallbackQuery)
-        .sort({ uploadDate: -1 })
+        .find({ ...ownedOrUnassigned, ...fallbackQuery })
+        .sort(sourceOrder)
         .limit(25)
         .toArray();
       fileDoc = candidates.find((candidateFile) => originalFileMatchesCandidate(candidateFile, doc.nome)) || null;

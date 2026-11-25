@@ -282,7 +282,7 @@ const UPLOAD_DIR = path.join(PUBLIC_DIR, 'uploads');
 const LEGACY_PROCESSOR_DIR = path.join(__dirname, 'legacy_banco_talentos');
 const CURRICULUM_TEMPLATE_DIR = path.join(__dirname, 'assets', 'templates', 'dtt');
 const ALLOCATED_TEMPLATE_DIR = path.join(__dirname, 'assets', 'templates', 'allocateds');
-const APP_VERSION = '20261117-internal-alert-recipients-v1';
+const APP_VERSION = '20261125-cv-attachment-reconciliation-v1';
 const ALCATEIA_EMAIL_DOMAIN = 'alcateiaconsulting.com.br';
 const PRODUCTION_RENDER_SERVICE = 'rpa-banco-talentos-5v5r';
 const PRODUCTION_RENDER_HOST = 'rpa-banco-talentos-5v5r.onrender.com';
@@ -2955,6 +2955,8 @@ async function notifyScheduledEmailProcessingSummary(summary = {}) {
     stats.novos_candidatos,
     stats.candidatos_atualizados,
     stats.sem_mudancas,
+    stats.originais_verificados,
+    stats.emails_com_pendencia,
     stats.gate_qualidade_reprovados,
     stats.erros
   ].some((value) => Number(value || 0) > 0);
@@ -2989,6 +2991,9 @@ async function notifyScheduledEmailProcessingSummary(summary = {}) {
         `E-mails processados: ${Number(stats.emails_processados || 0)}.`,
         `Arquivos baixados: ${Number(stats.arquivos_baixados || 0)}.`,
         `Arquivos processados: ${Number(stats.arquivos_processados || 0)}.`,
+        `Originais conferidos no banco: ${Number(stats.originais_verificados || 0)}.`,
+        `Mensagens com pendencia: ${Number(stats.emails_com_pendencia || 0)}.`,
+        `Divergencias na verificacao dos anexos: ${Number(stats.divergencias_verificacao || 0)}.`,
         `Novos candidatos: ${Number(stats.novos_candidatos || 0)}.`,
         `Candidatos atualizados: ${Number(stats.candidatos_atualizados || 0)}.`,
         `Sem mudancas: ${Number(stats.sem_mudancas || 0)}.`,
@@ -3333,6 +3338,9 @@ function startLegacyEmailProcessing(options = {}) {
       EMAIL_FOLDERS: emailFolders,
       EMAIL_MAX_MESSAGES: maxMessages ? String(maxMessages) : '',
       EMAIL_RECEIVED_SINCE: receivedSince,
+      EMAIL_PROCESSING_RUN_ID: options.scheduledRunId || jobId,
+      EMAIL_PROCESSING_RETRY_PENDING: options.retryPending === true ? 'true' : 'false',
+      EMAIL_PROCESSING_RECONCILE_ARCHIVE: options.reconcileArchive === true ? 'true' : 'false',
       PROCESSING_SUMMARY_EMAIL_ENABLED: options.summaryEmailEnabled === false ? 'false' : 'true',
       MONGODB_COLLECTION: process.env.MONGODB_CURRICULUM_COLLECTION || 'curriculums',
       GRAPH_EMAIL_TO: buildGraphLogRecipients()
@@ -3566,12 +3574,15 @@ function startScheduledInboxEmailProcessingJob() {
       if (emailProcessing.running && isTerminalEmailProcessingState()) emailProcessing.running = false;
       return emailProcessing.running;
     },
-    startProcessing: ({ onSettled, maxRuntimeMs, receivedSince }) => startLegacyEmailProcessing({
+    startProcessing: ({ onSettled, maxRuntimeMs, receivedSince, scheduledRunId }) => startLegacyEmailProcessing({
       folders: 'inbox',
       maxMessages,
       receivedSince,
       maxRuntimeMs,
       summaryEmailEnabled: false,
+      retryPending: true,
+      reconcileArchive: true,
+      scheduledRunId,
       onSettled
     }),
     onSuccess: async ({ receivedSinceAt, catchUp }) => {
@@ -5112,6 +5123,20 @@ async function handleApi(request, response) {
       }
       if (!emailProcessingRuntimeStore) {
         sendError(response, 503, 'Agendador persistente nao esta ativo neste ambiente.');
+        return;
+      }
+      if (route.searchParams.get('cvAudit') === 'latest') {
+        const audit = await emailProcessingRuntimeStore.latestCvAudit();
+        if (!audit) {
+          sendError(response, 404, 'Nenhuma auditoria de CVs registrada.');
+          return;
+        }
+        sendJson(response, 200, { checkedAt: toISODate(), version: APP_VERSION, audit });
+        return;
+      }
+      if (route.searchParams.has('cvJournal')) {
+        const journal = await emailProcessingRuntimeStore.recentCvJournal(route.searchParams.get('cvJournal'));
+        sendJson(response, 200, { checkedAt: toISODate(), version: APP_VERSION, journal });
         return;
       }
       const [runtime, runs] = await Promise.all([

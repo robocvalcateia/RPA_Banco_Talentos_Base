@@ -69,12 +69,6 @@ class MongoDBConfig:
             collection = self._db[get_candidate_collection_name()]
             
             # ndice nico para email
-            # Remover índice antigo de email, se existir
-            try:
-                collection.drop_index("email_1")
-            except Exception:
-                pass
-
             # Índice único apenas para e-mails preenchidos
             collection.create_index(
                 "email",

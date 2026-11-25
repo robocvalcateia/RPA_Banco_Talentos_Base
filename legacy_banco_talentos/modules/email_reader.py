@@ -5,12 +5,14 @@ import requests
 import os
 from datetime import datetime, timedelta, timezone
 import logging
-import email
 import unicodedata
+from email.parser import BytesParser
+from pathlib import Path
+from urllib.parse import quote
+from uuid import uuid4
 from email import policy
 from config.microsoft_graph import get_microsoft_graph
 from utils.file_handler import FileHandler
-from utils.validators import Validators
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +21,8 @@ import os
 
 load_dotenv()
 EXTENSOES_VALIDAS = {'.pdf', '.doc', '.docx', '.eml'}
+CV_EXTENSIONS = EXTENSOES_VALIDAS - {'.eml'}
+MAX_ATTACHMENT_BYTES = 30 * 1024 * 1024
 
 
 def _graph_timeout():
@@ -26,17 +30,6 @@ def _graph_timeout():
     connect_timeout = max(3, int(os.getenv('GRAPH_CONNECT_TIMEOUT_SECONDS', '10') or 10))
     read_timeout = max(5, int(os.getenv('GRAPH_REQUEST_TIMEOUT_SECONDS', '30') or 30))
     return (connect_timeout, read_timeout)
-
-EXTENSOES_IGNORADAS = {
-    '.jpg',
-    '.jpeg',
-    '.png',
-    '.gif',
-    '.bmp',
-    '.webp',
-    '.svg'
-}
-
 
 def obter_extensao(filename):
     return os.path.splitext(filename or '')[1].lower() or 'sem_extensao'
@@ -49,6 +42,8 @@ class EmailReader:
         self.graph_config = get_microsoft_graph()
         self.base_url = "https://graph.microsoft.com/v1.0"
         self.email = self.graph_config.get_email()
+        self.mailbox_url = f"{self.base_url}/users/{quote(self.email, safe='')}"
+        self.folder_ids = {}
         self.dias_atras = int(os.getenv('DIAS_ATRAS', 730))
         self.received_since = os.getenv('EMAIL_RECEIVED_SINCE', '').strip()
         self.subject_filter = os.getenv('EMAIL_SUBJECT_FILTER', '').strip().lower()
@@ -103,6 +98,8 @@ class EmailReader:
         normalized_folder_name = folder_name.strip().lower()
         if normalized_folder_name == 'inbox':
             return 'inbox'
+        if normalized_folder_name in self.folder_ids:
+            return self.folder_ids[normalized_folder_name]
 
         headers = self.graph_config.get_headers()
         folders_url = f"{self.base_url}/users/{self.email}/mailFolders"
@@ -123,6 +120,7 @@ class EmailReader:
             display_name = folder.get("displayName", "").strip()
             if display_name.lower() == normalized_folder_name or folder_path.lower() == normalized_folder_name:
                 logger.info(f" Pasta encontrada para leitura: {folder_path}")
+                self.folder_ids[normalized_folder_name] = folder_id
                 return folder_id
 
             for child in self._get_child_folders(folder_id, headers):
@@ -145,7 +143,7 @@ class EmailReader:
             return []
         return [
             str(attachment.get('name') or '')
-            for attachment in self.get_email_attachments(email_item.get('id'))
+            for attachment in self.get_email_attachments(email_item.get('id'), metadata_only=True)
             if attachment.get('name')
         ]
 
@@ -160,30 +158,31 @@ class EmailReader:
         attachment_text = self._normalize_filter_text(' '.join(attachment_names or []))
         return filter_text in subject or filter_text in sender_text or filter_text in attachment_text
     
-    def get_emails(self):
+    def get_emails(self, *, folders=None, limit=None, known_messages=None):
         """Obtém e-mails desde o checkpoint persistente da última execução bem-sucedida."""
         try:
             logger.info(" Iniciando leitura de e-mails...")
             
             date_filter = self._received_since_filter()
             logger.info(f" Janela de leitura iniciada em: {date_filter}")
+            limit = self.max_messages if limit is None else limit
             
-            headers = self.graph_config.get_headers()
+            headers = self._immutable_headers()
             params = {
                 '$filter': f"receivedDateTime ge {date_filter} and hasAttachments eq true",
                 '$select': 'id,subject,from,receivedDateTime,hasAttachments,parentFolderId',
                 '$orderby': 'receivedDateTime desc',
-                '$top': min(999, self.max_messages) if self.max_messages else 999
+                '$top': min(999, max(50, limit)) if known_messages else min(999, limit or 999)
             }
 
             emails = []
 
-            for folder_name in self.folder_names:
+            for folder_name in folders if folders is not None else self.folder_names:
                 folder_id = self._get_folder_id(folder_name)
                 if not folder_id:
-                    continue
+                    raise RuntimeError(f"Pasta de currículos não encontrada: {folder_name}")
 
-                url = f"{self.base_url}/users/{self.email}/mailFolders/{folder_id}/messages"
+                url = f"{self.mailbox_url}/mailFolders/{quote(folder_id, safe='')}/messages"
                 folder_emails = []
                 request_params = dict(params)
 
@@ -196,40 +195,27 @@ class EmailReader:
                     )
                     response.raise_for_status()
                     payload = response.json()
-                    folder_emails.extend(payload.get('value', []))
-                    if self.max_messages and len(emails) + len(folder_emails) >= self.max_messages:
+                    page = payload.get('value', [])
+                    tracked = known_messages([item['id'] for item in page]) if known_messages and page else set()
+                    for item in page:
+                        if item['id'] in tracked:
+                            continue
+                        if self.subject_filter and not self._matches_subject_filter(item):
+                            if not self._matches_subject_filter(item, self._attachment_names_for_filter(item)):
+                                continue
+                        folder_emails.append(item)
+                    if limit and len(emails) + len(folder_emails) >= limit:
                         break
                     url = payload.get('@odata.nextLink')
                     request_params = None
 
-                if self.max_messages:
-                    remaining = max(0, self.max_messages - len(emails))
-                    folder_emails = folder_emails[:remaining]
+                if limit:
+                    folder_emails = folder_emails[:limit - len(emails)]
 
                 logger.info(f" {len(folder_emails)} e-mails encontrados em {folder_name}")
                 emails.extend(folder_emails)
-                if self.max_messages and len(emails) >= self.max_messages:
+                if limit and len(emails) >= limit:
                     break
-
-            if self.subject_filter:
-                before = len(emails)
-                filtered_emails = []
-                for item in emails:
-                    attachment_names = []
-                    if not self._matches_subject_filter(item):
-                        attachment_names = self._attachment_names_for_filter(item)
-                    if self._matches_subject_filter(item, attachment_names):
-                        if attachment_names:
-                            item['_filter_attachment_names'] = attachment_names
-                        filtered_emails.append(item)
-                emails = filtered_emails
-                logger.info(
-                    f" {len(emails)} de {before} e-mails mantidos pelo filtro: {self.subject_filter}"
-                )
-
-            if self.max_messages and len(emails) > self.max_messages:
-                logger.info(f" Limitando leitura a {self.max_messages} e-mails neste lote")
-                emails = emails[:self.max_messages]
 
             logger.info(f" {len(emails)} e-mails encontrados no total")
             
@@ -237,370 +223,152 @@ class EmailReader:
             
         except Exception as e:
             logger.error(f" Erro ao obter e-mails: {e}")
-            return []
+            raise
     
-    def get_email_attachments(self, email_id):
-        """Obtm anexos de um e-mail especfico"""
-        try:
-            url = f"{self.base_url}/users/{self.email}/messages/{email_id}/attachments"
-            headers = self.graph_config.get_headers()
-            
-            response = requests.get(url, headers=headers, timeout=_graph_timeout())
-            response.raise_for_status()
-            
-            attachments = response.json().get('value', [])
-            return attachments
-            
-        except Exception as e:
-            logger.error(f" Erro ao obter anexos do e-mail {email_id}: {e}")
-            return []
+    def _immutable_headers(self):
+        return {**self.graph_config.get_headers(), 'Prefer': 'IdType="ImmutableId"'}
 
-    def _extract_attachments_from_item(self, email_id, attachment_id, subject, received_date):
-        try:
-            url = f"{self.base_url}/users/{self.email}/messages/{email_id}/attachments/{attachment_id}?$expand=microsoft.graph.itemAttachment/item"
-            headers = self.graph_config.get_headers()
+    def _message_url(self, email_id):
+        return f"{self.mailbox_url}/messages/{quote(email_id, safe='')}"
 
-            response = requests.get(url, headers=headers, timeout=_graph_timeout())
-            response.raise_for_status()
-
-            item = response.json().get('item', {})
-            attachments = item.get('attachments', [])
-
-            extracted_files = []
-
-            for att in attachments:
-                att_type = att.get('@odata.type', '')
-                filename = att.get('name', '')
-
-                if '#microsoft.graph.fileAttachment' in att_type:
-                    extensao = obter_extensao(filename)
-
-                    if extensao in EXTENSOES_IGNORADAS:
-                        logger.info(
-                            f"[anexo_interno_ignorado] Ignorando imagem/assinatura em itemAttachment: "
-                            f"{filename} | Extensão: {extensao} | Assunto: {subject}"
-                        )
-                        continue
-
-                    if extensao not in EXTENSOES_VALIDAS:
-                        extracted_files.append({
-                            'path': None,
-                            'filename': filename,
-                            'source': 'email',
-                            'email_id': email_id,
-                            'email_subject': f"{subject} (ITEM)",
-                            'email_date': received_date,
-                            'status': 'extensao_fora_padrao',
-                            'tipo_erro': 'extensao_fora_padrao',
-                            'motivo': (
-                                f"Anexo interno ignorado porque possui extensão fora do padrão: {extensao}. "
-                                f"Extensões permitidas: .pdf, .doc, .docx, .eml"
-                            )
-                        })
-                        continue
-
-                    import base64
-                    content = base64.b64decode(att.get('contentBytes', ''))
-
-                    file_path = FileHandler.save_file(content, filename, subfolder='email_item')
-
-                    if extensao == ".eml":
-                        arquivos_eml = self._extract_attachments_from_eml(
-                            file_path,
-                            email_id,
-                            subject,
-                            received_date
-                        )
-
-                        if arquivos_eml:
-                            extracted_files.extend(arquivos_eml)
-                        else:
-                            extracted_files.append({
-                                'path': None,
-                                'filename': filename,
-                                'source': 'email',
-                                'email_id': email_id,
-                                'email_subject': f"{subject} (ITEM/EML)",
-                                'email_date': received_date,
-                                'status': 'eml_sem_anexo_valido',
-                                'tipo_erro': 'eml_sem_anexo_valido',
-                                'motivo': (
-                                    f"O arquivo EML interno {filename} foi aberto, "
-                                    f"mas não possui anexo válido de currículo."
-                                )
-                            })
-
-                        continue
-
-                    extracted_files.append({
-                        'path': file_path,
-                        'filename': filename,
-                        'source': 'email',
-                        'email_id': email_id,
-                        'email_subject': f"{subject} (ITEM)",
-                        'email_date': received_date
-                    })
-
-            return extracted_files
-
-        except Exception as e:
-            logger.error(f"Erro ao extrair itemAttachment: {e}")
-            return []
-
-    def download_attachment(self, email_id, attachment_id, filename):
-        """Baixa um anexo especfico"""
-        try:
-            url = f"{self.base_url}/users/{self.email}/messages/{email_id}/attachments/{attachment_id}"
-            headers = self.graph_config.get_headers()
-            
-            response = requests.get(url, headers=headers, timeout=_graph_timeout())
-            response.raise_for_status()
-            
-            attachment_data = response.json()
-            
-            # Verificar se  um arquivo com contedo
-            if '@odata.type' in attachment_data and '#microsoft.graph.fileAttachment' in attachment_data['@odata.type']:
-                # Decodificar o contedo base64
-                import base64
-                content = base64.b64decode(attachment_data.get('contentBytes', ''))
-                
-                # Salvar arquivo
-                file_path = FileHandler.save_file(content, filename, subfolder='email')
-                logger.info(f" Anexo baixado: {filename}")
-                return file_path
-            
+    def get_message(self, email_id):
+        response = requests.get(
+            self._message_url(email_id),
+            headers=self._immutable_headers(),
+            params={'$select': 'id,subject,from,receivedDateTime,hasAttachments,parentFolderId'},
+            timeout=_graph_timeout(),
+        )
+        if response.status_code == 404:
             return None
-            
-        except Exception as e:
-            logger.error(f" Erro ao baixar anexo {attachment_id}: {e}")
-            return None
-    
-    def process_emails(self):
-        """Processa todos os e-mails e baixa anexos vlidos"""
-        try:
-            emails = self.get_emails()
-            downloaded_files = []
-            
-            for email in emails:
-                email_id = email.get('id')
-                subject = email.get('subject', 'Sem assunto')
-                has_attachments = email.get('hasAttachments', False)
-                received_date = email.get('receivedDateTime')
-                
-                # Validar data
-                if not Validators.is_within_date_range(received_date, self.dias_atras):
-                    continue
-                
-                if has_attachments:
-                    logger.info(f" Processando e-mail: {subject}")
-                    
-                    attachments = self.get_email_attachments(email_id)
-                    
-                    for attachment in attachments:
-                        filename = attachment.get('name', 'arquivo')
-                        attachment_id = attachment.get('id')
-                        attachment_type = attachment.get('@odata.type', '')
+        response.raise_for_status()
+        return response.json()
 
-                        # Sempre resetar para não herdar arquivo anterior
-                        file_path = None
+    def get_email_attachments(self, email_id, *, metadata_only=False):
+        url = self._message_url(email_id) + '/attachments'
+        headers = self._immutable_headers()
+        params = {'$select': 'id,name,size,isInline'} if metadata_only else None
+        return self._get_folder_page(url, headers, params=params)
 
-                        if '#microsoft.graph.itemAttachment' in attachment_type:
-                            arquivos_item = self._extract_attachments_from_item(
-                                email_id,
-                                attachment_id,
-                                subject,
-                                received_date
-                            )
+    def _attachment_bytes(self, email_id, attachment_id):
+        url = f"{self._message_url(email_id)}/attachments/{quote(attachment_id, safe='')}/$value"
+        with requests.get(url, headers=self._immutable_headers(), timeout=_graph_timeout(), stream=True) as response:
+            response.raise_for_status()
+            content = bytearray()
+            for chunk in response.iter_content(chunk_size=64 * 1024):
+                content.extend(chunk)
+                if len(content) > MAX_ATTACHMENT_BYTES:
+                    raise ValueError("Anexo excede o limite de tamanho.")
+        if not content:
+            raise ValueError("Anexo sem conteúdo.")
+        return bytes(content)
 
-                            downloaded_files.extend(arquivos_item)
-                            continue
+    def _local_file(self, filename, content, scratch):
+        # A private filename for each attachment also prevents collisions inside a batch.
+        path = Path(scratch) / (uuid4().hex + obter_extensao(filename))
+        path.write_bytes(content)
+        return str(path)
 
-                        extensao = obter_extensao(filename)
-
-                        if extensao in EXTENSOES_IGNORADAS:
-                            logger.info(
-                                f"[anexo_ignorado] Ignorando anexo de imagem/assinatura: "
-                                f"{filename} | Extensão: {extensao} | Assunto: {subject}"
-                            )
-                            continue
-
-                        if extensao not in EXTENSOES_VALIDAS:
-                            downloaded_files.append({
-                                'path': None,
-                                'filename': filename,
-                                'source': 'email',
-                                'email_id': email_id,
-                                'email_subject': subject,
-                                'email_date': received_date,
-                                'status': 'extensao_fora_padrao',
-                                'tipo_erro': 'extensao_fora_padrao',
-                                'motivo': (
-                                    f"Anexo ignorado porque possui extensão fora do padrão: {extensao}. "
-                                    f"Extensões permitidas: .pdf, .doc, .docx, .eml"
-                                )
-                            })
-                            continue
-
-                        file_path = self.download_attachment(email_id, attachment_id, filename)
-
-                        if not file_path:
-                            downloaded_files.append({
-                                'path': None,
-                                'filename': filename,
-                                'source': 'email',
-                                'email_id': email_id,
-                                'email_subject': subject,
-                                'email_date': received_date,
-                                'status': 'falha_download_anexo',
-                                'tipo_erro': 'falha_download_anexo',
-                                'motivo': f"Falha ao baixar o anexo {filename} via Microsoft Graph."
-                            })
-                            continue
-
-                        extensao = os.path.splitext(filename)[1].lower()
-
-                        if extensao == ".eml":
-                            arquivos_eml = self._extract_attachments_from_eml(
-                                file_path,
-                                email_id,
-                                subject,
-                                received_date
-                            )
-
-                            if arquivos_eml:
-                                downloaded_files.extend(arquivos_eml)
-                            else:
-                                downloaded_files.append({
-                                    'path': None,
-                                    'filename': filename,
-                                    'source': 'email',
-                                    'email_id': email_id,
-                                    'email_subject': subject,
-                                    'email_date': received_date,
-                                    'status': 'eml_sem_anexo_valido',
-                                    'tipo_erro': 'eml_sem_anexo_valido',
-                                    'motivo': (
-                                        f"O arquivo EML {filename} foi aberto, "
-                                        f"mas não possui anexo interno válido. "
-                                        f"Extensões internas permitidas: .pdf, .doc, .docx"
-                                    )
-                                })
-
-                            continue
-
-                        downloaded_files.append({
-                            'path': file_path,
-                            'filename': filename,
-                            'source': 'email',
-                            'email_id': email_id,
-                            'email_subject': subject,
-                            'email_date': received_date
-                        })
-                else:
-                    downloaded_files.append({
-                        'path': None,
-                        'filename': '',
-                        'source': 'email',
-                        'email_id': email_id,
-                        'email_subject': subject,
-                        'email_date': received_date,
-                        'status': 'sem_anexo',
-                        'tipo_erro': 'email_sem_anexo',
-                        'motivo': 'E-mail não possui anexos.'
-                    })
-            
-            logger.info(f" Total de arquivos baixados do e-mail: {len(downloaded_files)}")
-            return downloaded_files
-            
-        except Exception as e:
-            logger.error(f" Erro ao processar e-mails: {e}")
-            return []
-    
     @staticmethod
-    def _is_valid_file_extension(filename):
-        """Verifica se o arquivo tem extensão válida para processamento."""
-        file_ext = obter_extensao(filename)
-        return file_ext in EXTENSOES_VALIDAS
+    def _result(filename, key, status=None, reason="", *, retryable=False, path=None):
+        return {
+            'filename': filename, 'attachment_key': key, 'path': path, 'status': status,
+            'tipo_erro': status, 'motivo': reason, 'retryable': retryable,
+        }
 
-    def _extract_attachments_from_eml(self, eml_path, parent_email_id, subject, received_date):
-        extracted_files = []
-
-        with open(eml_path, 'rb') as f:
-            msg = email.message_from_binary_file(f, policy=policy.default)
-
-        for part in msg.iter_attachments():
-            filename = part.get_filename()
-
-            if not filename:
+    def _embedded_files(self, filename, key, raw, scratch, can_skip):
+        message = BytesParser(policy=policy.default).parsebytes(raw)
+        files = []
+        for part_index, part in enumerate(message.walk()):
+            inner_name = part.get_filename() or ''
+            if obter_extensao(inner_name) not in CV_EXTENSIONS:
                 continue
+            inner_key = f"{key}/{part_index}"
+            if can_skip(inner_key):
+                files.append(self._result(inner_name, inner_key, 'ja_verificado'))
+                continue
+            content = part.get_payload(decode=True)
+            if not content:
+                files.append(self._result(inner_name, inner_key, 'arquivo_invalido', 'Anexo interno sem conteúdo.'))
+                continue
+            files.append(self._result(inner_name, inner_key, path=self._local_file(inner_name, content, scratch)))
+        return files or [self._result(filename, key, 'eml_sem_anexo_valido', 'Mensagem anexada sem currículo no formato aceito.')]
 
-            ext = os.path.splitext(filename)[1].lower()
-
-            if ext in ['.pdf', '.doc', '.docx']:
-                content = part.get_payload(decode=True)
-
-                file_path = FileHandler.save_file(content, filename, subfolder='email_eml')
-
-                extracted_files.append({
-                    'path': file_path,
-                    'filename': filename,
-                    'source': 'email',
-                    'email_id': parent_email_id,
-                    'email_subject': f"{subject} (EML)",
-                    'email_date': received_date
-                })
-
-        return extracted_files
-
-    def move_email(self, email_id, destination_folder_name):
-        """Move e-mail para uma pasta específica"""
+    def files_for_message(self, message, scratch, can_skip=lambda key: False):
+        email_id = message['id']
+        base = {
+            'source': 'email', 'email_id': email_id,
+            'email_subject': message.get('subject') or '',
+            'email_date': message.get('receivedDateTime') or '',
+            'sender': (message.get('from') or {}).get('emailAddress') or {},
+        }
         try:
-            headers = self.graph_config.get_headers()
+            attachments = self.get_email_attachments(email_id, metadata_only=True)
+        except Exception:
+            return [{**base, **self._result('', 'inventario', 'falha_leitura_anexos',
+                                          'Não foi possível listar todos os anexos.', retryable=True)}]
 
-            # buscar pasta destino
-            folders_url = f"{self.base_url}/users/{self.email}/mailFolders"
-            response = requests.get(folders_url, headers=headers, timeout=_graph_timeout())
-            response.raise_for_status()
+        files = []
+        for index, attachment in enumerate(attachments):
+            filename = attachment.get('name') or 'arquivo'
+            suffix = obter_extensao(filename)
+            kind = attachment.get('@odata.type', '').rsplit('.', 1)[-1]
+            nested = kind == 'itemAttachment' or suffix == '.eml'
+            if attachment.get('isInline') or (suffix not in CV_EXTENSIONS and not nested):
+                continue
+            attachment_id = attachment.get('id')
+            key = 'anexo:' + str(attachment_id or index)
+            if not attachment_id:
+                files.append(self._result(filename, key, 'falha_download_anexo', 'Anexo sem identificador do Outlook.', retryable=True))
+                continue
+            if not nested and can_skip(key):
+                files.append(self._result(filename, key, 'ja_verificado'))
+                continue
+            if kind == 'referenceAttachment' or int(attachment.get('size') or 0) > MAX_ATTACHMENT_BYTES:
+                files.append(self._result(filename, key, 'arquivo_invalido', 'Anexo de referência ou acima do limite de tamanho.'))
+                continue
+            try:
+                raw = self._attachment_bytes(email_id, attachment_id)
+                if nested:
+                    files.extend(self._embedded_files(filename, key, raw, scratch, can_skip))
+                else:
+                    files.append(self._result(filename, key, path=self._local_file(filename, raw, scratch)))
+            except (OSError, requests.RequestException):
+                files.append(self._result(filename, key, 'falha_download_anexo', 'Falha ao baixar ou guardar o anexo.', retryable=True))
+            except ValueError:
+                files.append(self._result(filename, key, 'arquivo_invalido', 'Anexo vazio, incompleto ou acima do limite.'))
+        if not files:
+            files.append(self._result('', 'inventario', 'sem_curriculo', 'E-mail sem anexo PDF, DOC ou DOCX.'))
+        return [{**base, **file_info} for file_info in files]
 
-            folders = response.json().get("value", [])
+    def process_emails(self):
+        files = []
+        for message in self.get_emails():
+            files.extend(self.files_for_message(message, FileHandler.get_temp_folder()))
+        return files
 
-            destination_folder = next(
-                (f for f in folders if f["displayName"] == destination_folder_name),
-                None
-            )
-
-            if not destination_folder:
-                logger.error(f"Pasta não encontrada: {destination_folder_name}")
+    def move_email(self, email_id, destination_folder_name, *, current_folder_id=None):
+        """Só confirma a movimentação ao identificar a pasta de destino do item."""
+        try:
+            folder_id = self._get_folder_id(destination_folder_name)
+            if not folder_id:
                 return False
-
-            move_url = f"{self.base_url}/users/{self.email}/messages/{email_id}/move"
-
-            payload = {"destinationId": destination_folder["id"]}
-
-            response = requests.post(
-                move_url,
-                headers=headers,
-                json=payload,
-                timeout=_graph_timeout()
-            )
-
-            if response.status_code == 404:
-                logger.warning(
-                    f"E-mail não encontrado ao mover. Provavelmente já foi movido anteriormente. "
-                    f"Email ID: {email_id}"
-                )
+            if current_folder_id == folder_id:
                 return True
-
-            response.raise_for_status()
-
-            logger.info(f"E-mail movido para {destination_folder_name}")
-            return True
-
-        except Exception as e:
-            logger.error(f"Erro ao mover e-mail: {e}")
+            response = requests.post(
+                self._message_url(email_id) + '/move',
+                headers=self._immutable_headers(),
+                json={'destinationId': folder_id},
+                timeout=_graph_timeout(),
+            )
+            if response.ok and response.json().get('parentFolderId') == folder_id:
+                return True
+            item = self.get_message(email_id)
+            return bool(item and item.get('parentFolderId') == folder_id)
+        except (requests.RequestException, ValueError):
+            # A failure does not advance the journal to a successful Outlook state.
             return False
 
+
 def process_emails():
-    """Funo auxiliar para processar e-mails"""
-    reader = EmailReader()
-    return reader.process_emails()
+    """Função auxiliar para o leitor de anexos."""
+    return EmailReader().process_emails()

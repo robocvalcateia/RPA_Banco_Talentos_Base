@@ -5,6 +5,7 @@ import logging
 import mimetypes
 import os
 from datetime import datetime
+from hashlib import sha256
 
 import gridfs
 from bson import ObjectId
@@ -70,6 +71,41 @@ class OriginalFileStore:
             return False
         return True
 
+    def verify_link(self, candidate_id, file_id, document_hash, *, verify_bytes=False):
+        candidate_oid = self._to_object_id(candidate_id)
+        file_oid = self._to_object_id(file_id)
+        if not candidate_oid or not file_oid or not document_hash:
+            return False
+        stored = self.files_collection.find_one({
+            '_id': file_oid, 'metadata.document_hash': document_hash,
+            'metadata.candidate_id': str(candidate_oid), 'length': {'$gt': 0},
+        }, {'_id': 1})
+        if not stored or not self.candidate_collection.find_one({
+            '_id': candidate_oid,
+            'tem_arquivo_original': True,
+            'arquivos_originais': {'$elemMatch': {'file_id': str(file_oid), 'hash_documento': document_hash}},
+        }, {'_id': 1}):
+            return False
+        if not verify_bytes:
+            return True
+        try:
+            with self.fs.get(file_oid) as original:
+                digest = sha256()
+                for block in iter(lambda: original.read(256 * 1024), b''):
+                    digest.update(block)
+            return digest.hexdigest() == document_hash
+        except (gridfs.errors.NoFile, gridfs.errors.CorruptGridFile):
+            return False
+
+    def verified_original(self, document_hash):
+        original = self.files_collection.find_one({'metadata.document_hash': document_hash}, {'metadata.candidate_id': 1})
+        if original:
+            candidate_id = original.get('metadata', {}).get('candidate_id')
+            file_id = str(original['_id'])
+            if self.verify_link(candidate_id, file_id, document_hash, verify_bytes=True):
+                return str(candidate_id), file_id
+        return None
+
     def save(self, file_path, file_info, candidate_result, document_hash, candidate_data):
         if not file_path or not os.path.exists(file_path):
             return {'saved': False, 'reason': 'arquivo_nao_encontrado'}
@@ -77,6 +113,8 @@ class OriginalFileStore:
             return {'saved': False, 'reason': 'hash_vazio'}
 
         candidate_id = str(candidate_result.get('id') or '').strip()
+        if not self._to_object_id(candidate_id):
+            return {'saved': False, 'reason': 'candidato_invalido'}
         filename = file_info.get('filename') or os.path.basename(file_path)
         now = datetime.now().isoformat()
         content_type = mimetypes.guess_type(filename)[0] or 'application/octet-stream'
@@ -97,8 +135,11 @@ class OriginalFileStore:
         existing = self.files_collection.find_one({'metadata.document_hash': document_hash})
         if existing:
             file_id = existing['_id']
-            self.files_collection.update_one(
-                {'_id': file_id},
+            former_owners = set((existing.get('metadata') or {}).get('candidate_ids') or [])
+            if former_owners - {candidate_id, None, ''}:
+                return {'saved': False, 'reason': 'original_vinculado_a_outro_candidato'}
+            updated = self.files_collection.update_one(
+                {'_id': file_id, 'metadata.candidate_id': {'$in': [None, '', candidate_id]}},
                 {
                     '$set': {
                         'metadata.last_seen_at': now,
@@ -111,6 +152,8 @@ class OriginalFileStore:
                     }
                 }
             )
+            if not updated.matched_count:
+                return {'saved': False, 'reason': 'original_vinculado_a_outro_candidato'}
             linked = self._link_candidate(candidate_id, file_id, document_hash, filename)
             if not linked:
                 return {'saved': False, 'reason': 'falha_vincular_candidato', 'file_id': str(file_id)}
@@ -136,6 +179,5 @@ class OriginalFileStore:
         return {'saved': True, 'file_id': str(file_id)}
 
 
-def save_original_cv_file(file_path, file_info, candidate_result, document_hash, candidate_data):
-    store = OriginalFileStore()
-    return store.save(file_path, file_info, candidate_result, document_hash, candidate_data)
+def save_original_cv_file(file_path, file_info, candidate_result, document_hash, candidate_data, *, store=None):
+    return (store or OriginalFileStore()).save(file_path, file_info, candidate_result, document_hash, candidate_data)

@@ -16,10 +16,10 @@ test('email reprocessing can run bounded folder batches', () => {
   assert.match(serverSource, /EMAIL_MAX_MESSAGES/);
   assert.match(serverSource, /maxMessages/);
   assert.match(readerSource, /self\.max_messages/);
-  assert.match(readerSource, /emails\[:self\.max_messages\]/);
+  assert.match(readerSource, /folder_emails\[:limit - len\(emails\)\]/);
   assert.match(readerSource, /'\$orderby': 'receivedDateTime desc'/);
   assert.match(readerSource, /hasAttachments eq true/);
-  assert.match(readerSource, /len\(emails\) \+ len\(folder_emails\) >= self\.max_messages/);
+  assert.match(readerSource, /len\(emails\) \+ len\(folder_emails\) >= limit/);
   assert.match(serverSource, /EMAIL_INBOX_MAX_MESSAGES \|\| 5/);
   assert.match(serverSource, /EMAIL_INBOX_OVERLAP_MINUTES \|\| 120/);
   assert.match(serverSource, /EMAIL_INBOX_INITIAL_LOOKBACK_HOURS \|\| 48/);
@@ -147,13 +147,13 @@ test('reprocessing stores original CV files with candidate links', () => {
   assert.match(storeSource, /tem_arquivo_original/);
 });
 
-test('reprocessing does not mark email as success when original CV storage fails', () => {
+test('reprocessing checks every linked original before moving the Outlook message', () => {
   const mainSource = readRepoFile('legacy_banco_talentos/main.py');
   const storeSource = readRepoFile('legacy_banco_talentos/modules/original_file_store.py');
 
-  assert.match(mainSource, /motivo_original = original_file_result\.get\('reason'/);
-  assert.match(mainSource, /Move_Folder = Folder_Mail_Erro/);
-  assert.match(mainSource, /E-mail movido para \{Folder_Mail_Erro\} para novo reprocessamento/);
+  assert.match(mainSource, /originals\.verify_link\(result\["id"\], saved\.get\("file_id"\), digest, verify_bytes=True\)/);
+  assert.match(mainSource, /all\(item\["status"\] == "verificado" for item in results\)/);
+  assert.match(mainSource, /PROCESSED_FOLDER if verified else ERROR_FOLDER/);
   assert.match(storeSource, /return False/);
   assert.match(storeSource, /falha_vincular_candidato/);
   assert.match(storeSource, /result\.matched_count/);
@@ -162,7 +162,7 @@ test('reprocessing does not mark email as success when original CV storage fails
 test('novo CV gravado dispara confirmação ao candidato somente depois do sucesso', () => {
   const mainSource = readRepoFile('legacy_banco_talentos/main.py');
   const senderSource = readRepoFile('legacy_banco_talentos/utils/email_sender.py');
-  assert.match(mainSource, /Move_Folder == Folder_Mail_Sucesso and result\.get\('status'\) == 'novo'/);
+  assert.match(mainSource, /"verificado",[\s\S]*if operation == "novo":[\s\S]*self\._receipt\(/);
   assert.match(mainSource, /enviar_confirmacao_recebimento_cv/);
   assert.match(senderSource, /Confirmação de recebimento do seu CV/);
   assert.match(senderSource, /Te informaremos assim que encontrarmos uma vaga/);
@@ -178,8 +178,8 @@ test('reprocessing blocks sparse CV extraction before moving email to success', 
   assert.match(mainSource, /from modules\.cv_quality_gate import validate_cv_quality/);
   assert.match(mainSource, /quality_result = validate_cv_quality\(candidate_data\)/);
   assert.match(mainSource, /gate_qualidade_cv/);
-  assert.match(mainSource, /Folder_Mail_Erro/);
-  assert.match(mainSource, /nao gravado\/atualizado como sucesso/);
+  assert.match(mainSource, /validate_identity\(candidate_data, file_info\.get\("sender"\)\)/);
+  assert.match(mainSource, /ERROR_FOLDER/);
   assert.match(gateSource, /experiencia_profissional_incompleta_frente_ao_anexo_original/);
   assert.match(gateSource, /experiencia_profissional_menor_que_25_porcento_da_fonte/);
   assert.match(deduplicationSource, /texto_integral_original/);

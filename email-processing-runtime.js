@@ -9,6 +9,11 @@ const EMAIL_PROCESSING_STAT_FIELDS = Object.freeze([
   'novos_candidatos',
   'candidatos_atualizados',
   'sem_mudancas',
+  'originais_verificados',
+  'divergencias_verificacao',
+  'emails_com_pendencia',
+  'emails_retentados',
+  'emails_arquivados_conferidos',
   'gate_qualidade_reprovados',
   'erros'
 ]);
@@ -74,7 +79,7 @@ export function createEmailProcessingRuntimeStore({
         await runtime.createIndex({ id: 1 }, { unique: true });
         await runs.createIndex({ runId: 1 }, { unique: true });
         await runs.createIndex({ startedAt: -1 });
-        return { client, runtime, runs };
+        return { client, database, runtime, runs };
       })().catch((error) => {
         connection = null;
         throw error;
@@ -387,6 +392,21 @@ export function createEmailProcessingRuntimeStore({
       return runs.find({}, { projection: { _id: 0 } })
         .sort({ startedAt: -1 })
         .limit(Math.max(1, Math.min(100, Number(limit || 20))))
+        .toArray();
+    },
+
+    async latestCvAudit() {
+      const { database } = await connect();
+      return database.collection('cvEmailAudits').find({}, { projection: { _id: 0 } })
+        .sort({ checkedAt: -1 }).limit(1).next();
+    },
+
+    async recentCvJournal(limit = 20) {
+      const { database } = await connect();
+      return database.collection('cvEmailProcessing')
+        .find({}, { projection: { _id: 0, emailId: 0 } })
+        .sort({ updatedAt: -1 })
+        .limit(Math.max(1, Math.min(200, Math.trunc(Number(limit)) || 20)))
         .toArray();
     }
   };
