@@ -327,9 +327,11 @@ export async function getCurriculumCatalogFromMongo() {
 
 export async function searchCurriculumsFromMongo(filters) {
   const collection = await getMongoTalentosCollection();
-  const projection = { ...CURRICULUM_BOOTSTRAP_PROJECTION, texto_integral_original: 1, texto_integral: 1,
-    search_text: 1, texto_pesquisa: 1, cargo_atual: 1, currentTitle: 1 };
-  const cursor = collection.find({}, { projection, sort: { _id: 1 }, batchSize: 24 });
+  const projection = filters.skills
+    ? { ...CURRICULUM_BOOTSTRAP_PROJECTION, texto_integral_original: 1, texto_integral: 1,
+        search_text: 1, texto_pesquisa: 1, cargo_atual: 1, currentTitle: 1 }
+    : CURRICULUM_BOOTSTRAP_PROJECTION;
+  const cursor = collection.find({}, { projection, sort: { _id: 1 }, batchSize: 192 });
   async function* readCurriculums() {
     for await (const doc of cursor) yield mongoCandidateToCurriculum(doc, { includeSearchText: false });
   }
