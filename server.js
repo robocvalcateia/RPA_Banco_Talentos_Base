@@ -262,15 +262,18 @@ import {
   renderAllocatedDocuments
 } from './allocated-documents.js';
 import { repairUnicodeText, sanitizeUnicodeValue } from './text-utils.js';
+import { curriculumCatalogEntry, pageCurriculums, workspaceBootstrapScope } from './workspace-bootstrap.js';
 import {
   createCurriculumInMongo,
   deleteCurriculumFromMongo,
+  getCurriculumCatalogFromMongo,
   getCurriculumsFromMongo,
   getCurriculumFromMongo,
   getOriginalCurriculumFileFromMongo,
   getMongoTalentStats,
   isMongoTalentosConfigured,
   renameLegacyCurriculumsCollection,
+  searchCurriculumsFromMongo,
   syncLegacyCandidatesIntoCurriculums,
   updateCurriculumInMongo,
   upsertSelectedCandidatesIntoMongo
@@ -282,7 +285,7 @@ const UPLOAD_DIR = path.join(PUBLIC_DIR, 'uploads');
 const LEGACY_PROCESSOR_DIR = path.join(__dirname, 'legacy_banco_talentos');
 const CURRICULUM_TEMPLATE_DIR = path.join(__dirname, 'assets', 'templates', 'dtt');
 const ALLOCATED_TEMPLATE_DIR = path.join(__dirname, 'assets', 'templates', 'allocateds');
-const APP_VERSION = '20261125-cv-attachment-reconciliation-v1';
+const APP_VERSION = '20261202-scoped-bootstrap-v1';
 const ALCATEIA_EMAIL_DOMAIN = 'alcateiaconsulting.com.br';
 const PRODUCTION_RENDER_SERVICE = 'rpa-banco-talentos-5v5r';
 const PRODUCTION_RENDER_HOST = 'rpa-banco-talentos-5v5r.onrender.com';
@@ -2437,6 +2440,72 @@ async function loadCurriculumsForBootstrap(localDb) {
       error: `Falha ao conectar no MongoDB. Usando data/database.json. Detalhe: ${error.message}`
     };
   }
+}
+
+async function buildWorkspaceBootstrap(view, scope, auth) {
+  const consultant = isConsultantUser(auth.user);
+  const useMongoTalents = isMongoTalentosConfigured();
+  const collections = [...scope.collections];
+  if (!useMongoTalents && (scope.catalog || scope.talent)) collections.push('curriculums');
+  const db = collections.length ? await readDatabaseCollections(collections) : auth.db;
+
+  if (scope.catalog) {
+    db.curriculums = useMongoTalents ? await getCurriculumCatalogFromMongo() : db.curriculums.map(curriculumCatalogEntry);
+  }
+
+  const allocateds = consultant ? activeAllocatedsForUser(db.allocateds, auth.user) : db.allocateds;
+  const clientIds = new Set(allocateds.map((row) => row.clientId));
+  const formRequests = visibleFormRequestsForUser(db.formRequests, auth.user);
+  const projectAvailable = (row) => !consultant || clientIds.has(row.clientId);
+  const projections = {
+    clients: () => consultant ? db.clients.filter((row) => clientIds.has(row.id)) : db.clients,
+    formRequests: () => formRequests,
+    formRequestObservations: () => visibleFormRequestObservationsForUser(
+      mergedFormRequestObservations(db.formRequests, db.formRequestObservations), formRequests
+    ),
+    cvFilters: () => db.cvFilters.map((row) => enrichCvFilter(row, db)),
+    candidates: () => scope.catalog ? db.candidates.map((row) => enrichCandidate(row, db)) : db.candidates,
+    selectedCandidates: () => scope.catalog ? db.selectedCandidates.map((row) => enrichSelectedCandidate(row, db)) : db.selectedCandidates,
+    allocateds: () => allocateds.map((row) => enrichAllocated(row, db)),
+    workHours: () => visibleWorkHoursForUser(db.workHours, db.allocateds, auth.user),
+    workHourClosures: () => visibleWorkHourClosuresForUser(db.workHourClosures, db.allocateds, auth.user),
+    timesheetProjects: () => db.timesheetProjects.filter(projectAvailable),
+    timesheetPeriods: () => db.timesheetPeriods.filter((row) => !row.clientId || projectAvailable(row)),
+    rateCards: () => db.rateCards.map((row) => enrichRateCard(row, db)),
+    statusReports: () => visibleStatusReportsForUser(db.statusReports, db.allocateds, auth.user).map((row) => enrichStatusReport(row, db)),
+    statusReportMessages: () => db.statusReportMessages.map((row) => enrichStatusReportMessage(row, db)),
+    candidatePool: () => db.candidatePool.map((row) => enrichCandidatePool(row, db))
+  };
+  const payload = Object.fromEntries(scope.collections.map((key) => [key, projections[key]?.() ?? db[key]]));
+
+  if (scope.catalog) payload.curriculums = db.curriculums;
+  if (scope.talent) {
+    payload.curriculumTemplates = await listCurriculumTemplates().catch(() => []);
+    payload.talentSource = useMongoTalents ? 'mongodb' : 'local_json';
+    payload.talentStats = useMongoTalents
+      ? await getMongoTalentStats()
+      : { total_candidatos: db.curriculums.length };
+    payload.talentError = '';
+    payload.emailProcessing = { ...emailProcessing };
+  }
+  if (view === 'dashboard') payload.indicators = calculateIndicators({ ...db, allocateds });
+
+  return {
+    ...payload,
+    users: (consultant ? [auth.user] : auth.db.users).map(sanitizeUser),
+    currentUser: sanitizeUser(auth.user),
+    stages: CANDIDATE_STAGES,
+    aderenciaOptions: CANDIDATE_ADERENCIA_OPTIONS,
+    candidatePoolProfiles: CANDIDATE_POOL_PROFILES,
+    candidatePoolStatuses: CANDIDATE_POOL_STATUSES,
+    candidatePoolSkillFields: CANDIDATE_POOL_SKILL_FIELDS,
+    opportunityModels: OPPORTUNITY_MODELS,
+    localIntakeEnabled: (productionIntake || process.env.LOCAL_INTAKE_MODE === 'true') && !consultant,
+    opportunityStatuses: OPPORTUNITY_STATUSES,
+    opportunityContractTypes: OPPORTUNITY_CONTRACT_TYPES,
+    opportunityWorkModels: OPPORTUNITY_WORK_MODELS,
+    brazilUfs: BRAZIL_UFS
+  };
 }
 function normalizeSearchText(value = '') {
   return String(value ?? '')
@@ -4738,7 +4807,7 @@ async function handleApi(request, response) {
       const allowed = ['/api/health', '/api/login', '/api/logout', '/api/change-password', '/api/bootstrap', '/api/intake/config', '/api/opportunities/dtt-reconciliation/preview'];
       const intakeWrite = request.method === 'POST' && /^\/api\/intake\/(receive|[a-f0-9-]+\/(review|select|confirm|cancel))$/.test(pathname);
       const intakeRead = request.method === 'GET' && /^\/api\/intake\/(drafts|notifications|[a-f0-9-]+)$/.test(pathname);
-      const cvRead = request.method === 'GET' && /^\/api\/curriculums\/[^/]+$/.test(pathname);
+      const cvRead = request.method === 'GET' && /^\/api\/curriculums(?:\/[^/]+)?$/.test(pathname);
       if (!allowed.includes(pathname) && !intakeWrite && !intakeRead && !cvRead) {
         sendError(response, 403, 'Piloto LOCAL: esta operação está desativada. Use a revisão de solicitações DTT.');
         return;
@@ -4754,7 +4823,7 @@ async function handleApi(request, response) {
 
     if (request.method === 'POST' && pathname === '/api/login') {
       const payload = await readJsonBody(request);
-      const db = await readDatabase();
+      const db = await readDatabaseCollections(['users']);
       const email = String(payload.email ?? '').trim().toLowerCase();
       const user = db.users.find((item) => item.email.toLowerCase() === email);
 
@@ -5616,68 +5685,17 @@ async function handleApi(request, response) {
     }
 
     if (request.method === 'GET' && pathname === '/api/bootstrap') {
-      await ensureAuthDatabase(auth);
-      const curriculumBootstrap = await loadCurriculumsForBootstrap(auth.db);
-      const responseDb = { ...auth.db, curriculums: curriculumBootstrap.curriculums };
-      const curriculumTemplates = await listCurriculumTemplates().catch(() => []);
-      const visibleFormRequests = visibleFormRequestsForUser(responseDb.formRequests, auth.user);
-      const formRequestObservations = visibleFormRequestObservationsForUser(
-        mergedFormRequestObservations(responseDb.formRequests, responseDb.formRequestObservations),
-        visibleFormRequests
-      );
-      const visibleWorkHours = visibleWorkHoursForUser(responseDb.workHours, responseDb.allocateds, auth.user);
-      const visibleWorkHourClosures = visibleWorkHourClosuresForUser(responseDb.workHourClosures, responseDb.allocateds, auth.user);
-      const visibleStatusReports = visibleStatusReportsForUser(responseDb.statusReports, responseDb.allocateds, auth.user);
-      const consultantOnly = isConsultantUser(auth.user);
-      const visibleAllocateds = consultantOnly ? activeAllocatedsForUser(responseDb.allocateds, auth.user) : responseDb.allocateds;
-      const visibleClientIds = new Set(visibleAllocateds.map((allocated) => allocated.clientId).filter(Boolean));
-      const visibleClients = consultantOnly
-        ? responseDb.clients.filter((client) => visibleClientIds.has(client.id))
-        : responseDb.clients;
-      sendJson(response, 200, {
-        clients: visibleClients,
-        contactClients: consultantOnly ? [] : responseDb.contactClients,
-        opportunities: consultantOnly ? [] : responseDb.opportunities,
-        faturamento: consultantOnly ? [] : responseDb.faturamento,
-        formDefinitions: consultantOnly ? [] : responseDb.formDefinitions,
-        formRequests: consultantOnly ? [] : visibleFormRequests,
-        formRequestObservations: consultantOnly ? [] : formRequestObservations,
-        cvFilters: consultantOnly ? [] : responseDb.cvFilters.map((filter) => enrichCvFilter(filter, responseDb)),
-        selectedCandidates: consultantOnly ? [] : responseDb.selectedCandidates.map((candidate) => enrichSelectedCandidate(candidate, responseDb)),
-        curriculums: consultantOnly ? [] : curriculumBootstrap.curriculums,
-        curriculumObservations: consultantOnly ? [] : responseDb.curriculumObservations,
-        curriculumTemplates,
-        talentSource: curriculumBootstrap.source,
-        talentStats: curriculumBootstrap.stats,
-        talentError: curriculumBootstrap.error,
-        emailProcessing: { ...emailProcessing },
-        candidates: consultantOnly ? [] : responseDb.candidates.map((candidate) => enrichCandidate(candidate, responseDb)),
-        allocateds: visibleAllocateds.map((allocated) => enrichAllocated(allocated, responseDb)),
-        workHours: visibleWorkHours,
-        workHourClosures: visibleWorkHourClosures,
-        timesheetProjects: responseDb.timesheetProjects.filter((project) => !consultantOnly || visibleClientIds.has(project.clientId)),
-        timesheetPeriods: responseDb.timesheetPeriods.filter((period) => !consultantOnly || !period.clientId || visibleClientIds.has(period.clientId)),
-        workHourAudit: consultantOnly ? [] : responseDb.workHourAudit,
-        businessCalendar: consultantOnly ? [] : responseDb.businessCalendar,
-        rateCards: consultantOnly ? [] : responseDb.rateCards.map((rateCard) => enrichRateCard(rateCard, responseDb)),
-        statusReports: visibleStatusReports.map((report) => enrichStatusReport(report, responseDb)),
-        statusReportMessages: consultantOnly ? [] : responseDb.statusReportMessages.map((message) => enrichStatusReportMessage(message, responseDb)),
-        candidatePool: consultantOnly ? [] : responseDb.candidatePool.map((item) => enrichCandidatePool(item, responseDb)),
-        users: responseDb.users.map(sanitizeUser),
-        currentUser: sanitizeUser(auth.user),
-        stages: CANDIDATE_STAGES,
-        aderenciaOptions: CANDIDATE_ADERENCIA_OPTIONS,
-        candidatePoolProfiles: CANDIDATE_POOL_PROFILES,
-        candidatePoolStatuses: CANDIDATE_POOL_STATUSES,
-        candidatePoolSkillFields: CANDIDATE_POOL_SKILL_FIELDS,
-        opportunityModels: OPPORTUNITY_MODELS,
-        localIntakeEnabled: (productionIntake || process.env.LOCAL_INTAKE_MODE === 'true') && !consultantOnly,
-        opportunityStatuses: OPPORTUNITY_STATUSES,
-        opportunityContractTypes: OPPORTUNITY_CONTRACT_TYPES,
-        opportunityWorkModels: OPPORTUNITY_WORK_MODELS,
-        brazilUfs: BRAZIL_UFS,
-        indicators: calculateIndicators(responseDb)
-      });
+      const view = route.searchParams.get('view') || 'dashboard';
+      const scope = workspaceBootstrapScope(view, isConsultantUser(auth.user));
+      if (!scope) {
+        sendError(response, 400, 'Tela não reconhecida.');
+        return;
+      }
+      if (scope.forbidden) {
+        sendError(response, 403, 'Seu perfil não tem acesso a esta tela.');
+        return;
+      }
+      sendJson(response, 200, await buildWorkspaceBootstrap(view, scope, auth));
       return;
     }
 
@@ -5687,10 +5705,26 @@ async function handleApi(request, response) {
       return;
     }
 
+    if (request.method === 'GET' && pathname === '/api/curriculums') {
+      const name = String(route.searchParams.get('name') || '').trim();
+      const skills = String(route.searchParams.get('skills') || '').trim();
+      const page = Math.max(1, Math.min(1000, Math.floor(Number(route.searchParams.get('page'))) || 1));
+      if (!name && !skills) {
+        sendJson(response, 200, { items: [], page: 1, hasNext: false });
+        return;
+      }
+      const filters = { name, skills, page };
+      const result = isMongoTalentosConfigured()
+        ? await searchCurriculumsFromMongo(filters)
+        : await pageCurriculums((await readDatabaseCollections(['curriculums'])).curriculums, filters);
+      sendJson(response, 200, result);
+      return;
+    }
+
     if (request.method === 'GET' && /^\/api\/curriculums\/[^/]+$/.test(pathname)) {
-      await ensureAuthDatabase(auth);
       const curriculumId = decodeURIComponent(pathname.split('/').at(-1));
-      const curriculum = await getCurriculumByIdentifier(auth.db, curriculumId);
+      const db = isMongoTalentosConfigured() ? auth.db : await readDatabaseCollections(['curriculums']);
+      const curriculum = await getCurriculumByIdentifier(db, curriculumId);
       if (!curriculum) {
         sendError(response, 404, 'Curriculo nao encontrado na base interna.');
         return;

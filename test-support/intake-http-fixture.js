@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { hashPassword } from '../db.js';
 
 const repo=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
-export async function startIntakeQa({port,keep=false}={}) {
+export async function startIntakeQa({port,keep=false,data={}}={}) {
   await fs.mkdir(path.join(repo,'tmp'),{recursive:true});
   const root=await fs.mkdtemp(path.join(repo,'tmp','intake-qa-'));
   for(const entry of await fs.readdir(repo)) if(entry.endsWith('.js') || entry==='package.json') await fs.copyFile(path.join(repo,entry),path.join(root,entry));
@@ -26,7 +26,7 @@ export async function startIntakeQa({port,keep=false}={}) {
     {id:'qa-mm',id_controle:'qa-mm',nome:'QA Consultor MM',endereco:'São Paulo/SP',experiencia_profissional:'Consultor SAP MM. Implementação e configuração SAP MM.'},
     {id:'qa-pmo',id_controle:'qa-pmo',nome:'QA PMO',endereco:'São Paulo/SP',experiencia_profissional:'Gerente de projetos. Implantação de ERP. Compras, orçamento e contratos.'}
   ],selectedCandidates:[],candidateMovements:[],opportunityIntakes:[],intakeNotifications:[],intakeRuntime:[]};
-  await fs.writeFile(file,JSON.stringify(state));
+  await fs.writeFile(file,JSON.stringify({...state,...data}));
   if(!port){const listener=net.createServer();await new Promise(resolve=>listener.listen(0,'127.0.0.1',resolve));port=listener.address().port;await new Promise(resolve=>listener.close(resolve));}
   const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>/^(path|systemroot|windir|temp|tmp|userprofile|appdata|localappdata|comspec|pathext|home)$/i.test(key)));
   Object.assign(env,{LOCAL_INTAKE_MODE:'true',NODE_ENV:'test',PORT:String(port),MONGODB_APP_COLLECTIONS:'false',MONGODB_APP_REQUIRED:'false',EMAIL_INBOX_SCHEDULE_ENABLED:'false',STATUS_REPORT_REMINDER_ENABLED:'false',FORM_REMINDER_ENABLED:'false'});

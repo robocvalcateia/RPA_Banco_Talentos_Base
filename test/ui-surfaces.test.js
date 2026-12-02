@@ -64,18 +64,6 @@ test('dashboard e faturamento expõem gross margin e exportação completa', () 
   assert.match(appSource, /downloadCsv\('faturamento', faturamentoCsvRows\(state\.faturamento\)\)/);
 });
 
-test('consulta de talentos busca por identidade completa do curriculo', () => {
-  const appSource = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-
-  assert.match(appSource, /function curriculumIdentityText\(curriculum = \{\}\)/);
-  assert.match(appSource, /curriculum\.email/);
-  assert.match(appSource, /curriculum\.id_controle/);
-  assert.match(appSource, /matchesEveryTerm\(curriculumIdentityText\(curriculum\), name\)/);
-  assert.doesNotMatch(appSource, /matchesEveryTerm\(curriculum\.nome, name\)/);
-  assert.match(appSource, /terms\.every\(\(term\) => normalizedText\.includes\(term\)\)/);
-  assert.match(appSource, /split\(\/\[\\s,;\|\/\\\\\]\+\//);
-});
-
 test('resultado de busca abre CV interno sob demanda e preserva links externos por fonte', () => {
   const appSource = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const serverSource = readFileSync(new URL('../server.js', import.meta.url), 'utf8');
@@ -83,8 +71,7 @@ test('resultado de busca abre CV interno sob demanda e preserva links externos p
   assert.match(appSource, /source\.includes\('alcateia'\) && curriculumId/);
   assert.match(appSource, /source\.includes\('apinfo'\) \|\| source\.includes\('linkedin'\)/);
   assert.match(appSource, /await api\(`\/api\/curriculums\/\$\{encodeURIComponent\(id\)\}`\)/);
-  assert.match(appSource, /!state\.curriculums\.some\(\(curriculum\) => curriculumIdentifier\(curriculum\) === state\.selectedCurriculumId\)/);
-  assert.doesNotMatch(appSource, /!curriculums\.some\(\(curriculum\) => curriculumIdentifier\(curriculum\) === state\.selectedCurriculumId\)/);
+  assert.match(appSource, /curriculumIdentifier\(state\.curriculumDetail\) === state\.selectedCurriculumId/);
   assert.match(serverSource, /request\.method === 'GET' && \/\^\\\/api\\\/curriculums\\\/\[\^\/\]\+\$\//);
 });
 

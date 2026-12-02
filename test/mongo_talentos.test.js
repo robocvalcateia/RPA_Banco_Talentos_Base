@@ -115,7 +115,10 @@ test('leitura de curriculos no Mongo evita sort bloqueante e mantem indice de or
   assert.match(mongoSource, /CURRICULUM_BOOTSTRAP_PROJECTION/);
   assert.match(mongoSource, /projection: CURRICULUM_BOOTSTRAP_PROJECTION,\s*limit: all \? 0 : config\.limit/);
   assert.doesNotMatch(mongoSource, /sort: \{ data_atualizacao: -1, data_criacao: -1, _id: -1 \}/);
-  assert.doesNotMatch(mongoSource, /texto_integral_original: 1/);
+  const bootstrapProjection = mongoSource.match(/export const CURRICULUM_BOOTSTRAP_PROJECTION = \{[\s\S]+?\n\};/);
+  const catalogProjection = mongoSource.match(/const CURRICULUM_CATALOG_PROJECTION = Object\.fromEntries\(\[[\s\S]+?\n\]\.map/);
+  assert.ok(bootstrapProjection && catalogProjection);
+  assert.doesNotMatch(bootstrapProjection[0] + catalogProjection[0], /texto_integral_original|versoes/);
   assert.doesNotMatch(mongoSource, /versoes: 1/);
   assert.match(indexSource, /data_atualizacao: -1, data_criacao: -1, _id: -1/);
   assert.match(indexSource, /idx_curriculum_load_order/);

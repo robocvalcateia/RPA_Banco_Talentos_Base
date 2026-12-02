@@ -30,7 +30,7 @@ test('Billing consultor força apontamento e login abre a tela de cards',async()
  const {ctx,state}=ui();const panels=['entry','query','registrations'].map(p=>({dataset:{billingPanel:p}}));ctx.$$=()=>panels;
  vm.runInContext(extract(app,'renderBillingReportPanels'),ctx);state.activeBillingReportPanel='registrations';ctx.renderBillingReportPanels();
  assert.deepEqual(panels.map(p=>p.hidden),[false,true,true]);
- let view;Object.assign(ctx,{api:async()=>({currentUser:user}),render:()=>{},showApp:()=>{},showView:v=>view=v,applyInitialRoute:()=>assert.fail('Não abrir rota administrativa')});
+ let view;Object.assign(ctx,{invalidateWorkspaceViews:()=>{},loadWorkspaceView:async v=>v==='dashboard',render:()=>{},showApp:()=>{},showView:v=>view=v,applyInitialRoute:()=>assert.fail('Não abrir rota administrativa')});
  vm.runInContext(extract(app,'refresh'),ctx);await ctx.refresh();assert.equal(view,'dashboard');assert.equal(state.activeStatusReportPanel,'consultant');
 });
 function apiHarness({enabled=true,active=true,period='OPEN',payload={},method='POST',url='/api/work-hours'}={}){

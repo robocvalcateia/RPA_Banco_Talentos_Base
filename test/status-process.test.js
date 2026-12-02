@@ -6,10 +6,10 @@ import * as fflate from 'fflate';
 const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 const server = readFileSync(new URL('../server.js', import.meta.url), 'utf8');
 function fn(source, name) {
-  const start = source.indexOf(`function ${name}(`);
+  const start = source.search(new RegExp(`(?:async )?function ${name}\\(`));
   assert.ok(start >= 0);
-  const end = source.indexOf('\nfunction ', start + 1);
-  return source.slice(start, end < 0 ? undefined : end);
+  const next = source.slice(start + 1).search(/\n(?:async )?function /);
+  return source.slice(start, next < 0 ? undefined : start + 1 + next);
 }
 test('closed reference month is missing, submitted or saved reports remain saved', () => {
   const ctx = vm.createContext({currentStatusReportMonthKey: ()=>'2026-09'});
@@ -73,18 +73,24 @@ test('Wapp uses same email body builder and endpoint is admin-only without sendi
   assert.match(server,/const message = buildStatusReportConsultantMessage\(args\)/);
 });
 
-test('opening a managed status navigates to the editor and loads the selected report', () => {
+test('opening a managed status waits for the editor and then loads the selected report', async () => {
   const calls=[];
   const state={activeStatusReportPanel:''};
   const ctx=vm.createContext({
     state,
     toast:message=>calls.push(['toast',message]),
-    showView:view=>calls.push(['view',view]),
+    showView:async view=>{
+      calls.push(['view',view]);
+      state.activeView=view;
+      return true;
+    },
     loadStatusReportForEdit:report=>calls.push(['load',report.id]),
     window:{scrollTo:options=>calls.push(['scroll',options.top])}
   });
   vm.runInContext(fn(app,'openStatusReportFromManagement'),ctx);
-  ctx.openStatusReportFromManagement({id:'status-123'});
+  const opening = ctx.openStatusReportFromManagement({id:'status-123'});
+  assert.deepEqual(calls,[['view','statusReports']]);
+  await opening;
   assert.equal(state.activeStatusReportPanel,'editor');
   assert.deepEqual(calls,[['view','statusReports'],['load','status-123'],['scroll',0]]);
 });

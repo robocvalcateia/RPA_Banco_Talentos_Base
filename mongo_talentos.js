@@ -1,4 +1,5 @@
 import { normalizeCurriculum } from './db.js';
+import { curriculumCatalogEntry, pageCurriculums } from './workspace-bootstrap.js';
 import { sanitizeUnicodeValue } from './text-utils.js';
 
 let mongoClient = null;
@@ -100,6 +101,12 @@ export const CURRICULUM_BOOTSTRAP_PROJECTION = {
   cv_quality_warnings: 1,
   cv_quality_metrics: 1
 };
+
+const CURRICULUM_CATALOG_PROJECTION = Object.fromEntries([
+  'id', 'id_controle', 'idControle', 'nome', 'name', 'email', 'telefone', 'phone', 'linkedin',
+  'blackflag', 'blackFlag', 'black_flag', 'blacklist', 'blackList', 'black_list', 'blackflagObservation',
+  'blackFlagObservation', 'blackflag_observation', 'blacklistObservation', 'blackListObservation', 'blacklist_observation'
+].map((field) => [field, 1]));
 
 export function isMongoTalentosConfigured(env = process.env) {
   const config = readMongoConfig(env);
@@ -210,7 +217,7 @@ function searchableTextFromValue(value, seen = new WeakSet()) {
   return removeTechnicalSearchNoise(value);
 }
 
-export function mongoCandidateToCurriculum(doc = {}) {
+export function mongoCandidateToCurriculum(doc = {}, { includeSearchText = true } = {}) {
   const mongoId = normalizeMongoId(doc._id);
   const idControle = String(doc.id_controle ?? doc.idControle ?? '').trim();
   const id = idControle || (mongoId ? `mongo_${mongoId}` : '');
@@ -252,7 +259,7 @@ export function mongoCandidateToCurriculum(doc = {}) {
     projetos: doc.projetos,
     tecnologias: doc.tecnologias,
     search_text: doc.search_text ?? doc.texto_pesquisa,
-    search_text_all: searchableTextFromValue(doc),
+    search_text_all: includeSearchText ? searchableTextFromValue(doc) : '',
     data_nascimento: dateToString(doc.data_nascimento),
     cargo_alvo: doc.cargo_alvo,
     observacoes_entrevista: doc.observacoes_entrevista,
@@ -306,6 +313,31 @@ export async function getCurriculumsFromMongo({ all = false } = {}) {
     limit: config.limit,
     curriculums
   };
+}
+
+export async function getCurriculumCatalogFromMongo() {
+  const collection = await getMongoTalentosCollection();
+  const cursor = collection.find({}, { projection: CURRICULUM_CATALOG_PROJECTION, batchSize: 80 });
+  const curriculums = [];
+  for await (const doc of cursor) {
+    curriculums.push(curriculumCatalogEntry(mongoCandidateToCurriculum(doc, { includeSearchText: false })));
+  }
+  return curriculums;
+}
+
+export async function searchCurriculumsFromMongo(filters) {
+  const collection = await getMongoTalentosCollection();
+  const projection = { ...CURRICULUM_BOOTSTRAP_PROJECTION, texto_integral_original: 1, texto_integral: 1,
+    search_text: 1, texto_pesquisa: 1, cargo_atual: 1, currentTitle: 1 };
+  const cursor = collection.find({}, { projection, sort: { _id: 1 }, batchSize: 24 });
+  async function* readCurriculums() {
+    for await (const doc of cursor) yield mongoCandidateToCurriculum(doc, { includeSearchText: false });
+  }
+  try {
+    return await pageCurriculums(readCurriculums(), filters);
+  } finally {
+    await cursor.close();
+  }
 }
 
 export async function getMongoTalentStats() {
