@@ -1088,7 +1088,7 @@ label.full,
 }
 
 .horizontal-scroll-target.horizontal-scroll-controlled::-webkit-scrollbar:vertical {
-  width: 14px;
+  width: var(--vertical-scrollbar-width, 14px);
 }
 
 .horizontal-scroll-target::-webkit-scrollbar:horizontal {
@@ -1139,7 +1139,7 @@ html,
 }
 
 :is(html, body, .sidebar, .modal-card, .modal-panel, .table-wrap, .observation-list, .curriculum-observations-list, .dtt-reconciliation-table-wrap, .dashboard-analytics-table-wrap, .opportunity-candidate-search-table-wrap, .opportunity-details-legend, .panel.panel-maximized, #opportunityIntake pre, [data-vertical-scroll])::-webkit-scrollbar:vertical {
-  width: 14px;
+  width: var(--vertical-scrollbar-width, 14px);
 }
 
 :is(html, body, .sidebar, .modal-card, .modal-panel, .table-wrap, .observation-list, .curriculum-observations-list, .dtt-reconciliation-table-wrap, .dashboard-analytics-table-wrap, .opportunity-candidate-search-table-wrap, .opportunity-details-legend, .panel.panel-maximized, #opportunityIntake pre, [data-vertical-scroll])::-webkit-scrollbar-track:vertical {
@@ -3953,6 +3953,7 @@ button[aria-label="Fechar"]:not(.surface-window-control) {
   max-height: min(68dvh, 50rem);
   overflow: auto;
   scrollbar-color: auto;
+  --vertical-scrollbar-width: 22px;
   scrollbar-gutter: auto;
 }
 
