@@ -38,6 +38,27 @@ test('paginação encerra a leitura assim que encontra mais um resultado', async
   assert.deepEqual(result.items.map(({ id }) => id), Array.from({ length: 25 }, (_, index) => index + 26));
 });
 
+test('a última alocação inativada bloqueia novo login e encerra a sessão do consultor', async (t) => {
+  const qa = await startIntakeQa({ intakeOnly: false, data: {
+    allocateds: ['um', 'dois'].map((id) => ({
+      id, code: id, clientId: 'dtt', consultant: 'Consultor QA',
+      consultantEmail: 'consultor@example.test', active: true
+    }))
+  } });
+  t.after(() => qa.stop());
+  const token = await qa.login('gerson@alcateiaconsulting.com.br');
+  const consultant = await qa.login('consultor@example.test');
+  assert.equal((await qa.request('/api/allocateds/um', { token, method: 'PATCH', body: { active: false } })).status, 200);
+  assert.equal((await qa.request('/api/bootstrap', { token: consultant })).status, 200);
+  assert.equal((await qa.request('/api/allocateds/dois', { token, method: 'PATCH', body: { active: false } })).status, 200);
+  assert.equal((await qa.request('/api/bootstrap', { token: consultant })).status, 403);
+  assert.equal((await qa.request('/api/login', {
+    method: 'POST', body: { email: 'consultor@example.test', password: qa.password }
+  })).status, 403);
+  const users = (await qa.request('/api/bootstrap?view=users', { token })).body.users;
+  assert.equal(users.find((user) => user.email === 'consultor@example.test').active, false);
+});
+
 test('login, módulos e busca de currículos disponibilizam somente os dados da tela solicitada', async (t) => {
   const originalText = 'Texto integral com ç e acentuação. '.repeat(2200).trim();
   const curriculums = Array.from({ length: 55 }, (_, index) => {

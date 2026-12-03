@@ -3947,3 +3947,45 @@ button[aria-label="Fechar"]:not(.surface-window-control) {
   display: inline-flex;
   margin-bottom: 8px;
 }
+
+/* Tabelas operacionais com colunas extensas. */
+:is(#selectedCandidates, #allocateds, #statusReportManagement, #clients, #financeProjectionDetails) .table-wrap {
+  max-height: min(68dvh, 50rem);
+  overflow: auto;
+  scrollbar-color: auto;
+  scrollbar-gutter: auto;
+}
+
+:is(#selectedCandidates, #allocateds, #statusReportManagement, #clients, #financeProjectionDetails) .table-wrap::-webkit-scrollbar,
+:is(#selectedCandidates, #allocateds, #statusReportManagement, #clients, #financeProjectionDetails) .table-wrap::-webkit-scrollbar:vertical {
+  width: 22px;
+}
+
+:is(#selectedCandidates, #allocateds, #statusReportManagement, #clients, #financeProjectionDetails) .table-wrap > table {
+  width: max-content;
+  min-width: 100%;
+  table-layout: auto;
+}
+
+:is(#selectedCandidates, #allocateds, #statusReportManagement, #clients, #financeProjectionDetails) .table-wrap :is(th, td) {
+  max-width: 28rem;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+:is(#selectedCandidates, #statusReportManagement) .table-wrap td:has(.stage-actions) {
+  max-width: none;
+}
+
+:is(#selectedCandidates, #statusReportManagement) .stage-actions {
+  display: grid;
+  grid-template-columns: repeat(2, max-content);
+  align-items: start;
+}
+
+#financeProjectionDetails .finance-projection-excluded td {
+  background: #fff1f1;
+  color: #8d1f1f;
+}

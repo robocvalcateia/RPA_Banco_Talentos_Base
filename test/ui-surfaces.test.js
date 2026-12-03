@@ -98,7 +98,7 @@ test('filtro mais recente e contexto dos resultados sobrevivem à abertura do CV
   assert.match(appSource, /second\.updatedAt \|\| second\.createdAt/);
   assert.match(appSource, /state\.cvReturnContext = \{/);
   assert.match(appSource, /state\.selectedCvSearchResultKeys\.has/);
-  assert.match(appSource, /showView\('cvFilters'\)/);
+  assert.match(appSource, /showView\('cvFilters', \{ skipHistory: true, restoreEntry: true \}\)/);
 });
 
 test('detalhe do currículo abre WhatsApp somente para celular brasileiro válido', () => {

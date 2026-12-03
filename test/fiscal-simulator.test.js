@@ -19,8 +19,7 @@ test('referencias atuais usam CBS calculada pelo TCU e IBS como premissa editave
   assert.match(appSource, /cbs2027ReferenceRate:\s*0\.113/);
   assert.match(appSource, /ibsPlanningReferenceRate:\s*0\.187/);
   assert.match(appSource, /probable:\s*\{[^}]*cbsRate:\s*11\.3,\s*ibsRate:\s*18\.7/);
-  assert.match(indexSource, /name="cbsRate"[^>]*value="11\.3"/);
-  assert.match(indexSource, /name="ibsRate"[^>]*value="18\.7"/);
+  assert.doesNotMatch(indexSource, /name="(?:cbsRate|ibsRate)"[^>]*value="/);
   assert.match(indexSource, /<th>CBS<\/th>\s*<th>IBS<\/th>/);
 });
 

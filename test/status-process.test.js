@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-import * as fflate from 'fflate';
+import { createStatusReportOutlookDraft, statusReportDraftPlan } from '../status-report-drafts.js';
 const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 const server = readFileSync(new URL('../server.js', import.meta.url), 'utf8');
 function fn(source, name) {
@@ -40,30 +40,73 @@ test('missing records are derived only for allocations covering selected closed 
   state.statusReports.push({allocatedId:'a',referenceMonth:'2026-08'});
   assert.equal(ctx.statusReportsWithMissingDeliveries().length,1);
 });
-test('batch exports every selected PDF in one ZIP per registered manager', async () => {
-  const blobs=[]; const links=[]; const nodes={
-    '#statusReportSavedMonth':{value:'2026-08'}, '#statusReportBatchDownload':{},
-    '#statusReportBatchLinks':{replaceChildren(){},append(){}}
+function draftFixture() {
+  const manager = { manager: 'Gestora QA', managerEmail: 'gestora@example.test' };
+  return {
+    clients: [{ id: 'a', customerName: 'Cliente A' }, { id: 'b', customerName: 'Cliente B' }],
+    allocateds: [
+      { id: 'a1', clientId: 'a', ...manager },
+      { id: 'a2', clientId: 'a', ...manager },
+      { id: 'b1', clientId: 'b', ...manager },
+      { id: 'b2', clientId: 'b' }
+    ],
+    statusReports: [
+      { id: 'r1', clientId: 'a', allocatedId: 'a1', consultantName: 'Consultora QA' },
+      { id: 'r2', clientId: 'a', allocatedId: 'a2', consultantName: 'Consultora QA' },
+      { id: 'r3', clientId: 'b', allocatedId: 'b1', consultantName: 'Consultor B' },
+      { id: 'r4', clientId: 'b', allocatedId: 'b2', consultantName: 'Consultor sem gestor' }
+    ].map((report) => ({ ...report, referenceMonth: '2026-08', deliveryStatus: 'Salvo', updatedAt: '2026-09-01' }))
   };
-  const reports=[{allocatedId:'a',consultantName:'Same'},{allocatedId:'b',consultantName:'Same'},{allocatedId:'c',consultantName:'Third'}];
-  const ctx=vm.createContext({ Blob, Uint8Array, TextEncoder, TextDecoder, fflate,
-    $:id=>nodes[id], getSavedStatusReports:()=>reports,
-    state:{allocateds:[{id:'a',manager:'Manager',managerEmail:'m@example.com'},{id:'b',manager:'Manager',managerEmail:'m@example.com'},{id:'c'}]},
-    URL:{createObjectURL:blob=>{blobs.push(blob);return 'blob:test';},revokeObjectURL(){}},
-    document:{createElement:tag=>({append(){},click(){links.push(this.download);}})},
-    toast(){},setSubmitButtonBusy:()=>'',restoreSubmitButton(){},
-    createStatusReportCanvas:async()=>({toDataURL:()=>'',width:1,height:1}),
-    pdfBlobFromJpegDataUrl:()=>new Blob(['%PDF-fixture'])
-  });
-  vm.runInContext(app.slice(app.indexOf('const statusReportBatchUrls'),app.indexOf('function currentStatusReportMonthKey')),ctx);
-  await ctx.downloadStatusReportBatch();
-  assert.equal(blobs.length,2);
-  assert.equal(links.length,2);
-  const counts=[];
-  for(const blob of blobs) counts.push(Object.keys(ctx.fflate.unzipSync(new Uint8Array(await blob.arrayBuffer()))).length);
-  assert.deepEqual(counts,[2,1]);
-  assert.match(links[1],/Sem-gestor/);
-  assert.equal(nodes['#statusReportSavedMonth'].disabled,false);
+}
+
+test('rascunhos agrupam status finalizados por gestor e cliente no mês escolhido', () => {
+  const db = draftFixture();
+  db.statusReports.push({ ...db.statusReports[0], id: 'pendente', deliveryStatus: 'Pendente' });
+  const plan = statusReportDraftPlan(db, '2026-08');
+  assert.deepEqual(plan.groups.map(({ clientName, reports }) => [clientName, reports.length]), [['Cliente A', 2], ['Cliente B', 1]]);
+  assert.deepEqual(plan.missing, ['Consultor sem gestor']);
+  assert.equal(statusReportDraftPlan(db, '2026-09').groups.length, 0);
+  assert.notEqual(plan.groups[0].id, plan.groups[1].id);
+});
+
+test('Outlook grava o rascunho e retoma anexos pendentes sem duplicar a mensagem', async () => {
+  const group = statusReportDraftPlan(draftFixture(), '2026-08').groups[0];
+  const contentBytes = Buffer.from('%PDF-1.4\n%%EOF').toString('base64');
+  const files = group.reports.map(({ id }) => ({ reportId: id, contentBytes }));
+  const existing = [];
+  const attachments = [];
+  let payload;
+  let attachmentAttempts = 0;
+  const fetcher = async (url, request) => {
+    const { pathname } = new URL(url);
+    assert.match(pathname, /users\/gerson%40alcateiaconsulting\.com\.br\//);
+    if (pathname.endsWith('/mailFolders/drafts/messages')) {
+      if (request.method === 'GET') return Response.json({ value: existing });
+      assert.equal(existing.length, 0);
+      payload = JSON.parse(request.body);
+      const draft = { id: 'test-draft', webLink: 'https://outlook.office.com/mail/drafts/', isDraft: true };
+      existing.push(draft);
+      return Response.json(draft, { status: 201 });
+    }
+    assert.match(pathname, /\/messages\/test-draft\/attachments$/);
+    if (request.method === 'GET') return Response.json({ value: attachments });
+    if (++attachmentAttempts === 2) return Response.json({}, { status: 429 });
+    const item = JSON.parse(request.body);
+    attachments.push({ name: item.name });
+    return Response.json(item, { status: 201 });
+  };
+  const options = { accessToken: 'qa-token', mailbox: 'gerson@alcateiaconsulting.com.br', group, files, fetcher };
+  await assert.rejects(createStatusReportOutlookDraft(options), /Outlook retornou erro 429/);
+  assert.equal(attachments.length, 1);
+  assert.equal((await createStatusReportOutlookDraft(options)).attachmentCount, 2);
+  assert.equal((await createStatusReportOutlookDraft(options)).attachmentCount, 2);
+  assert.equal(existing.length, 1);
+  assert.equal(attachments.length, 2);
+  assert.notEqual(attachments[0].name, attachments[1].name);
+  assert.equal(payload.subject, 'Status Consultores Alcateia');
+  assert.match(payload.body.content, /^Prezado Gestora QA,/);
+  assert.match(payload.body.content, /na Cliente A\./);
+  assert.equal(payload.toRecipients[0].emailAddress.address, 'gestora@example.test');
 });
 test('Wapp uses same email body builder and endpoint is admin-only without sending', () => {
   const endpoint=server.slice(server.indexOf("pathname.split('/')[3]",server.indexOf("/whatsapp$"))-400,server.indexOf("if (request.method === 'POST' && pathname === '/api/status-reports')"));

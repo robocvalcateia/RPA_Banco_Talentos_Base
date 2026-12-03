@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;400;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="/styles.css?v=20260925-candidate-rejection" />
+    <link rel="stylesheet" href="/styles.css?v=20261203-operational-batch-v1" />
       <link rel="stylesheet" href="/opportunity-intake.css?v=20261004" />
   </head>
   <body class="auth-locked">
@@ -353,12 +353,14 @@
           <form id="taxReformSimulatorForm" class="form-grid tax-reform-form" novalidate>
             <label>Empresa / filial
               <select name="establishment" required>
+                <option value="">Selecione</option>
                 <option value="sp-matriz">Alcateia São Paulo - Matriz</option>
                 <option value="barueri-filial">Alcateia Barueri - Filial</option>
               </select>
             </label>
             <label>Serviço
               <select name="service" required>
+                <option value="">Selecione</option>
                 <option value="consultoria-ti">Consultoria em TI</option>
                 <option value="alocacao">Alocação / fornecimento de mão-de-obra</option>
                 <option value="hunting">Hunting / recrutamento e seleção</option>
@@ -367,6 +369,7 @@
             </label>
             <label>Modo de cálculo
               <select name="mode" required>
+                <option value="">Selecione</option>
                 <option value="preserveMargin">Preservar margem</option>
                 <option value="preservePrice">Preservar preço</option>
                 <option value="ceiling">Preço-teto</option>
@@ -374,51 +377,52 @@
             </label>
             <label>Cenário
               <select name="scenario" id="taxReformScenarioSelect" required>
+                <option value="">Selecione</option>
                 <option value="legal">Referência atual</option>
                 <option value="conservative">Conservador</option>
-                <option value="probable" selected>Provável / referência atual</option>
+                <option value="probable">Provável / referência atual</option>
                 <option value="optimistic">Otimista</option>
                 <option value="custom">Personalizado</option>
               </select>
             </label>
             <label>Preço atual / negociado
-              <input class="currency-input" name="targetPrice" value="R$ 1.000.000,00" required />
+              <input class="currency-input" name="targetPrice" required />
             </label>
             <label>Preço-teto cliente
-              <input class="currency-input" name="priceCeiling" value="R$ 1.000.000,00" />
+              <input class="currency-input" name="priceCeiling" />
             </label>
             <label>Custo direto
-              <input class="currency-input" name="directCost" value="R$ 620.000,00" required />
+              <input class="currency-input" name="directCost" required />
             </label>
             <label>Custo indireto / rateado
-              <input class="currency-input" name="indirectCost" value="R$ 80.000,00" />
+              <input class="currency-input" name="indirectCost" />
             </label>
             <label>Despesas creditáveis
-              <input class="currency-input" name="creditableExpenses" value="R$ 200.000,00" />
+              <input class="currency-input" name="creditableExpenses" />
             </label>
             <label>Margem desejada (%)
-              <input name="targetMargin" type="number" min="0" max="95" step="0.01" value="18" required />
+              <input name="targetMargin" type="number" min="0" max="95" step="0.01" required />
             </label>
             <label>CBS referência (%)
-              <input name="cbsRate" type="number" min="0" max="100" step="0.0001" value="11.3" required />
+              <input name="cbsRate" type="number" min="0" max="100" step="0.0001" required />
             </label>
             <label>IBS referência estimada (%)
-              <input name="ibsRate" type="number" min="0" max="100" step="0.0001" value="18.7" required />
+              <input name="ibsRate" type="number" min="0" max="100" step="0.0001" required />
             </label>
             <label>Aproveitamento crédito (%)
-              <input name="creditUtilization" type="number" min="0" max="100" step="0.01" value="90" required />
+              <input name="creditUtilization" type="number" min="0" max="100" step="0.01" required />
             </label>
             <label>Reajuste receita anual (%)
-              <input name="annualAdjustment" type="number" min="-100" max="100" step="0.01" value="4" />
+              <input name="annualAdjustment" type="number" min="-100" max="100" step="0.01" />
             </label>
             <label>Inflação custo anual (%)
-              <input name="costInflation" type="number" min="-100" max="100" step="0.01" value="4" />
+              <input name="costInflation" type="number" min="-100" max="100" step="0.01" />
             </label>
             <label>Ano inicial
-              <input name="startYear" type="number" min="2026" max="2033" step="1" value="2026" required />
+              <input name="startYear" type="number" min="2026" max="2033" step="1" placeholder="2026" required />
             </label>
             <label>Ano final
-              <input name="endYear" type="number" min="2026" max="2033" step="1" value="2033" required />
+              <input name="endYear" type="number" min="2026" max="2033" step="1" placeholder="2033" required />
             </label>
             <label class="full">Observação / premissa
               <textarea name="assumption" rows="2" placeholder="Premissas de cliente, contrato, retenção ou validação contábil pendente"></textarea>
@@ -1100,9 +1104,9 @@
             <label class="full">Diferenciais (não eliminatórios)<textarea name="desirableSkills" rows="2" placeholder="Separe por vírgula: SAP Activate, rollout, debug"></textarea></label>
             <fieldset class="full checkbox-group">
               <legend>Fontes de busca</legend>
-              <label class="checkbox-field"><input name="searchApinfo" type="checkbox" checked /> APINFO</label>
-              <label class="checkbox-field"><input name="searchLinkedin" type="checkbox" checked /> LINKEDIN</label>
-              <label class="checkbox-field"><input name="searchAlcateia" type="checkbox" checked /> ALCATEIA</label>
+              <label class="checkbox-field"><input name="searchApinfo" type="checkbox" disabled /> APINFO</label>
+              <label class="checkbox-field"><input name="searchLinkedin" type="checkbox" disabled /> LINKEDIN</label>
+              <label class="checkbox-field"><input name="searchAlcateia" type="checkbox" checked disabled /> ALCATEIA</label>
             </fieldset>
             <button class="primary-action" type="submit">Salvar filtro</button>
             <button class="ghost-action" id="newCvFilterButton" type="button">Nova busca</button>
@@ -1386,6 +1390,7 @@
             <h2>Usuários cadastrados</h2>
             <span id="userCount">0</span>
           </div>
+          <label class="checkbox-field"><input id="userActiveOnly" type="checkbox" /> Apenas ativos</label>
           <div class="table-wrap">
             <table>
               <thead>
@@ -1714,7 +1719,7 @@
           </div>
           <div class="filter-bar">
             <label>Mês/ano <input id="statusReportSavedMonth" type="month" /></label>
-            <button id="statusReportBatchDownload" type="button" class="secondary-action">Baixar em lote</button>
+            <button id="statusReportBatchDraft" type="button" class="secondary-action" data-admin-only>Enviar em lote</button>
           </div>
           <div id="statusReportBatchLinks" aria-live="polite"></div>
           <div class="table-wrap">
@@ -2107,6 +2112,6 @@
     <script src="/vendor/fflate.js"></script>
     <script src="/email-logs.js?v=20260925-email-log"></script>
     <script src="/opportunity-intake.js?v=20261004"></script>
-    <script src="/app.js?v=20261202-scoped-bootstrap-v2"></script>
+    <script src="/app.js?v=20261203-operational-batch-v1"></script>
   </body>
 </html>

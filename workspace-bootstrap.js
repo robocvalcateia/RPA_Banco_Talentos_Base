@@ -15,7 +15,7 @@ const viewCollections = {
   faturamento: ['clients', 'faturamento'],
   taxReformSimulator: [],
   allocationPrices: ['clients', 'allocateds', 'rateCards'],
-  financeProjection: ['clients', 'faturamento', 'allocateds'],
+  financeProjection: ['clients', 'faturamento', 'allocateds', 'businessCalendar'],
   forms: ['clients', 'formDefinitions', 'formRequests', 'formRequestObservations'],
   candidatePool: ['clients', 'candidatePool'],
   huntings: pipeline,

@@ -170,7 +170,8 @@ test('status report mensal separa formulario, parametros e gestao', () => {
   assert.match(serverSource, /alcateiaOwner:\s*previous\.alcateiaOwner \|\| 'Gerson'/);
   assert.match(serverSource, /Usuario inativo/);
   assert.match(serverSource, /syncAllocatedConsultantUsersOnStartup/);
-  assert.match(serverSource, /hasActiveAllocation/);
+  assert.match(serverSource, /await canAccessWithUserAccount\(user\)/);
+  assert.match(serverSource, /user\.inactiveByAllocation = true/);
   assert.match(serverSource, /writeDatabaseCollections\(db, \['users'\]\)/);
   assert.match(serverSource, /canUseExternalUserEmail/);
   assert.match(serverSource, /perfis Admin\/Gestao/);

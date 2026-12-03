@@ -54,6 +54,7 @@ const state = {
   activeStatusReportPanel: 'editor',
   statusReportDeepLinkId: '',
   launcherReturnNodeId: 'root',
+  activeLauncherNodeId: 'root',
   pendingWonOpportunitySave: null,
   taxReformSimulation: null,
   selectedCandidateFilter: { type: '', value: '' },
@@ -224,6 +225,7 @@ function clearWorkspaceData() {
   state.statusReportMessagesFetched = false;
   state.activeView = 'dashboard';
   state.navigationHistory = [];
+  state.activeLauncherNodeId = 'root';
   state.curriculumSearch = { name: '', skills: '', hasSearched: false, items: [] };
   state.curriculumDetail = null;
   state.selectedCurriculumId = '';
@@ -666,7 +668,7 @@ function activeAllocatedsForCurrentUser() {
   return state.allocateds.filter((allocated) => {
     if (allocated.active !== true) return false;
     const allocatedEmail = String(allocated.consultantEmail || '').trim().toLowerCase();
-    if (email && allocatedEmail && allocatedEmail === email) return true;
+    if (email && allocatedEmail) return allocatedEmail === email;
     return name && normalizeText(allocated.consultant || '') === name;
   });
 }
@@ -916,7 +918,7 @@ async function api(path, options = {}) {
 
   const payload = await response.json().catch(() => null);
   if (!response.ok) {
-    if (response.status === 401) {
+    if (response.status === 401 || payload?.code === 'USER_INACTIVE') {
       clearSession();
       showLogin();
     }
@@ -5633,6 +5635,9 @@ function renderTaxReformSimulator() {
 
   if (!simulation?.rows?.length) {
     table.innerHTML = '<tr><td colspan="11">Informe os parametros e calcule a simulacao.</td></tr>';
+    $('#taxReformResultSummary').textContent = 'Aguardando cálculo';
+    $('#taxReformConclusion').textContent = 'Calcule uma simulação para gerar a leitura executiva.';
+    $('#taxReformMemory').innerHTML = '<li>Sem cálculo gerado.</li>';
     return;
   }
 
@@ -5985,6 +5990,7 @@ function financeProjectionRows() {
       projectedHours,
       allocatedCount: monthlyAllocateds.length,
       projectedAllocatedCount: validAllocateds.length,
+      validAllocateds,
       invalidAllocateds,
       operationalCost,
       projectedSale,
@@ -5994,13 +6000,18 @@ function financeProjectionRows() {
 }
 
 function isValidProjectionAllocated(allocated) {
+  return !projectionValueIssue(allocated);
+}
+
+function projectionValueIssue(allocated) {
   const hourlyRate = Number(allocated.hourlyRate || 0);
   const saleHourlyRate = Number(allocated.saleHourlyRate || 0);
-  if (!Number.isFinite(hourlyRate) || !Number.isFinite(saleHourlyRate)) return false;
-  if (hourlyRate <= 0 || saleHourlyRate <= 0) return false;
-  if (hourlyRate > 1000 || saleHourlyRate > 1000) return false;
-  if (hourlyRate > saleHourlyRate) return false;
-  return true;
+  if (!Number.isFinite(hourlyRate) || !Number.isFinite(saleHourlyRate) || hourlyRate <= 0 || saleHourlyRate <= 0) {
+    return 'Custo ou venda por hora ausente ou inválido';
+  }
+  if (hourlyRate > 1000 || saleHourlyRate > 1000) return 'Valor por hora acima de R$ 1.000,00';
+  if (hourlyRate > saleHourlyRate) return 'Custo por hora maior que a venda';
+  return '';
 }
 
 function renderFinanceProjection() {
@@ -6018,7 +6029,7 @@ function renderFinanceProjection() {
   }
 
   grid.innerHTML = rows.map((row) => `
-    <button class="finance-projection-card" type="button" data-open-active-allocateds="${escapeHtml(row.monthYear)}">
+    <button class="finance-projection-card" type="button" data-projection-month="${escapeHtml(row.monthYear)}">
       <span>${escapeHtml(row.label)}</span>
       <strong>${row.allocatedCount}</strong>
       <small>Qtde de alocados</small>
@@ -6133,16 +6144,60 @@ function loadBusinessCalendarForEdit(entry) {
   toast('Feriado carregado para atualização.');
 }
 
-function openActiveAllocatedsFromProjection() {
-  state.allocatedFilter = {
-    ...state.allocatedFilter,
-    type: '',
-    value: '',
-    status: 'active'
-  };
-  showView('allocateds');
-  renderAllocatedFilters();
-  renderAllocateds();
+function openFinanceProjectionDetails(monthYear) {
+  const row = financeProjectionRows().find((item) => item.monthYear === monthYear);
+  if (!row) return;
+  let modal = $('#financeProjectionDetails');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'financeProjectionDetails';
+    modal.className = 'modal hidden';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-labelledby', 'financeProjectionDetailsTitle');
+    modal.innerHTML = `
+      <section class="modal-card">
+        <div class="modal-heading"><div><h2 id="financeProjectionDetailsTitle"></h2><p id="financeProjectionDetailsSummary"></p></div></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Consultor</th><th>Cliente</th><th>Horas projetadas</th><th>Custo/h</th><th>Venda/h</th><th>Custo projetado</th><th>Venda projetada</th><th>Situação</th></tr></thead>
+            <tbody id="financeProjectionDetailsTable"></tbody>
+          </table>
+        </div>
+        <div class="inline-actions"><button class="secondary-action" type="button" data-projection-return>Voltar</button></div>
+      </section>`;
+    const close = () => {
+      closeSurfaceDialog(modal);
+      $('#financeProjectionCards')?.querySelector(`[data-projection-month="${CSS.escape(modal.dataset.month)}"]`)?.focus();
+    };
+    modal.addEventListener('click', (event) => {
+      if (event.target === modal || event.target.closest('[data-projection-return]')) close();
+    });
+    modal.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') { event.preventDefault(); close(); }
+    });
+    document.body.append(modal);
+  }
+  modal.dataset.month = monthYear;
+  $('#financeProjectionDetailsTitle').textContent = `Projeção · ${row.label}`;
+  $('#financeProjectionDetailsSummary').textContent = `${row.validAllocateds.length} cadastro(s) no cálculo · ${row.invalidAllocateds.length} fora por valor inconsistente`;
+  $('#financeProjectionDetailsTable').innerHTML = [...row.validAllocateds, ...row.invalidAllocateds].map((allocated) => {
+    const issue = projectionValueIssue(allocated);
+    const hours = businessCalendarMonthAvailability(row.year, row.month, allocated.clientId).availableHours;
+    const clientName = state.clients.find((client) => client.id === allocated.clientId)?.customerName || allocated.clientName || '-';
+    return `<tr${issue ? ' class="finance-projection-excluded"' : ''}>
+      <td>${escapeHtml(allocated.consultant)}</td>
+      <td>${escapeHtml(clientName)}</td>
+      <td>${issue ? '—' : formatWorkHours(hours)}</td>
+      <td>${formatCurrency(allocated.hourlyRate)}</td>
+      <td>${formatCurrency(allocated.saleHourlyRate)}</td>
+      <td>${issue ? '—' : formatCurrency(hours * allocated.hourlyRate)}</td>
+      <td>${issue ? '—' : formatCurrency(hours * allocated.saleHourlyRate)}</td>
+      <td>${escapeHtml(issue ? 'Fora da projeção · ' + issue : 'Incluído na projeção')}</td>
+    </tr>`;
+  }).join('') || '<tr><td colspan="8">Nenhum alocado neste mês.</td></tr>';
+  openSurfaceDialog(modal);
+  $('[data-projection-return]', modal)?.focus();
 }
 
 
@@ -6377,9 +6432,12 @@ function renderWorkHourProjects() {
   const allocated = state.allocateds.find((item) => item.id === $('#workHourAllocatedSelect')?.value);
   const projects = state.timesheetProjects.filter((item) => item.clientId === allocated?.clientId && item.active);
   const select = $('#workHourProjectSelect');
-  if (select) select.innerHTML = projects.length
-    ? projects.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)}</option>`).join('')
+  if (!select) return;
+  const current = select.value;
+  select.innerHTML = projects.length
+    ? '<option value="">Selecione</option>' + projects.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)}</option>`).join('')
     : '<option value="">Crie um projeto para continuar</option>';
+  select.value = projects.some((item) => item.id === current) ? current : '';
 }
 
 function renderWorkHourDayTotal() {
@@ -6489,9 +6547,9 @@ function renderWorkHourSelectors() {
   ['#workHourAllocatedSelect', '#workHourCloseAllocatedSelect'].forEach((selector) => {
     const select = $(selector);
     if (!select) return;
-    const current = select.value || allocateds[0]?.id || '';
-    select.innerHTML = options || '<option value="">Nenhum alocado ativo disponível</option>';
-    select.value = allocateds.some((allocated) => allocated.id === current) ? current : allocateds[0]?.id || '';
+    const current = select.value;
+    select.innerHTML = options ? '<option value="">Selecione</option>' + options : '<option value="">Nenhum alocado ativo disponível</option>';
+    select.value = allocateds.some((allocated) => allocated.id === current) ? current : '';
   });
 
   const filterAllocated = $('#workHourFilterAllocated');
@@ -6522,8 +6580,6 @@ function renderWorkHourSelectors() {
   renderWorkHourMode();
   renderWorkHourDayTotal();
 
-  const closeMonth = $('#workHourCloseMonth');
-  if (closeMonth && !closeMonth.value) closeMonth.value = currentMonthValue();
   renderWorkHourClosureStatus();
 }
 
@@ -6619,10 +6675,6 @@ function renderTimesheetAdministration() {
     cockpitClient.innerHTML = '<option value="">Todos</option>' + options;
     cockpitClient.value = current;
   }
-  const monthInput = $('#timesheetCockpitMonth');
-  if (monthInput && !monthInput.value) monthInput.value = currentMonthValue();
-  const periodMonth = $('#timesheetPeriodForm input[name="monthYear"]');
-  if (periodMonth && !periodMonth.value) periodMonth.value = currentMonthValue();
   if ($('#timesheetPeriodList')) $('#timesheetPeriodList').innerHTML = state.timesheetPeriods
     .slice().sort((a, b) => b.monthYear.localeCompare(a.monthYear)).map((period) => {
       const client = state.clients.find((item) => item.id === period.clientId);
@@ -6850,7 +6902,7 @@ function syncStatusReportClientName() {
   const client = state.clients.find((item) => item.id === allocated?.clientId);
   const input = $('#statusReportClientName');
   if (input && (allocated || !input.value)) input.value = client?.customerName || input.value || '';
-  fillStatusReportLockedDefaults();
+  if (isCurrentUserConsultant()) fillStatusReportLockedDefaults();
 }
 
 function statusReportFormDraft() {
@@ -7294,53 +7346,75 @@ async function downloadStatusReportPdf(report = statusReportCurrentExportData())
   return filename;
 }
 
-const statusReportBatchUrls = [];
 function clearStatusReportBatchLinks() {
-  statusReportBatchUrls.splice(0).forEach(url => URL.revokeObjectURL(url));
-  if ($('#statusReportBatchLinks')) $('#statusReportBatchLinks').replaceChildren();
+  $('#statusReportBatchLinks')?.replaceChildren();
 }
 
-async function downloadStatusReportBatch() {
+async function statusReportDraftPdf(report) {
+  const canvas = await createStatusReportCanvas(report);
+  for (const quality of [0.95, 0.78, 0.60]) {
+    const pdf = pdfBlobFromJpegDataUrl(canvas.toDataURL('image/jpeg', quality), canvas.width, canvas.height);
+    if (pdf.size >= 3 * 1024 * 1024) continue;
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).split(',')[1]);
+      reader.onerror = () => reject(new Error('Não foi possível preparar o PDF do status report.'));
+      reader.readAsDataURL(pdf);
+    });
+  }
+  throw new Error('O PDF do status report ultrapassa 3 MB.');
+}
+
+async function prepareStatusReportDraftBatch() {
   const month = $('#statusReportSavedMonth')?.value;
-  if (!month) return toast('Selecione o mês/ano para baixar em lote.');
-  const reports = getSavedStatusReports();
-  if (!reports.length) return toast('Nenhum relatório salvo no mês selecionado.');
-  const button = $('#statusReportBatchDownload');
-  const original = setSubmitButtonBusy(button, 'Preparando ZIPs...');
+  if (!month) return toast('Selecione o mês/ano para preparar os rascunhos.');
+  const button = $('#statusReportBatchDraft');
+  const original = setSubmitButtonBusy(button, 'Preparando rascunhos...');
   const monthField = $('#statusReportSavedMonth');
   monthField.disabled = true;
   clearStatusReportBatchLinks();
-  const safe = value => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 90) || 'sem-nome';
+  const links = $('#statusReportBatchLinks');
+  const route = '/api/status-reports/outlook-drafts';
+  const token = session.token;
   try {
-    const groups = new Map();
-    for (const report of reports) {
-      const allocated = state.allocateds.find(item => item.id === report.allocatedId);
-      const name = allocated?.manager?.trim() || 'Sem gestor';
-      const key = allocated?.managerEmail?.trim().toLowerCase() || `${allocated?.clientId || report.clientId}:${name.toLowerCase()}`;
-      if (!groups.has(key)) groups.set(key, { name, files: {} });
-      const canvas = await createStatusReportCanvas(report);
-      const pdf = pdfBlobFromJpegDataUrl(canvas.toDataURL('image/jpeg', 0.95), canvas.width, canvas.height);
-      const files = groups.get(key).files;
-      files[`${Object.keys(files).length + 1}-${safe(report.consultantName)}-${month}.pdf`] = new Uint8Array(await pdf.arrayBuffer());
-    }
-    let index = 0;
-    for (const group of groups.values()) {
-      const bytes = fflate.zipSync(group.files, { level: 0 });
-      const blob = new Blob([bytes], { type: 'application/zip' });
-      const filename = `Status-${month}-${++index}-${safe(group.name)}.zip`;
-      const link = document.createElement('a');
-      link.href = URL.createObjectURL(blob);
-      statusReportBatchUrls.push(link.href);
-      link.download = filename;
-      link.textContent = `Baixar ${filename} (${Object.keys(group.files).length} relatórios)`;
+    const { groups, missing } = await api(`${route}?month=${encodeURIComponent(month)}`);
+    if (!groups.length && !missing.length) return toast('Nenhum relatório salvo no mês selecionado.');
+    const getReport = (item) => state.statusReports.find((report) => report.id === item.id
+      && (report.updatedAt || report.consultantSubmittedAt || report.reportDate) === item.revision);
+    if (groups.some((group) => group.reports.some((item) => !getReport(item)))) await refresh();
+    if (missing.length) {
       const line = document.createElement('p');
-      line.append(link);
-      $('#statusReportBatchLinks').append(line);
-      link.click();
+      line.textContent = 'Sem e-mail de gestor no cadastro: ' + missing.join(', ');
+      links.append(line);
     }
-    toast(`${reports.length} relatórios em ${groups.size} ZIPs. Se o navegador bloquear downloads múltiplos, use os links abaixo do filtro.`);
+    let created = 0;
+    for (const group of groups) {
+      if (session.token !== token) return;
+      const line = document.createElement('p');
+      try {
+        const files = [];
+        for (const item of group.reports) {
+          const report = getReport(item);
+          if (!report) throw new Error('Um dos relatórios mudou durante a preparação. Reabra o mês para atualizar o lote.');
+          files.push({ reportId: item.id, contentBytes: await statusReportDraftPdf(report) });
+        }
+        const draft = await api(route, { method: 'POST', body: JSON.stringify({ month, groupId: group.id, files }) });
+        const link = document.createElement('a');
+        link.href = /^https:\/\/outlook\.office(?:365)?\.com\//i.test(draft.webLink)
+          ? draft.webLink : 'https://outlook.office.com/mail/drafts/';
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = `Abrir rascunho de ${group.managerName} · ${group.clientName} · ${draft.attachmentCount} PDF(s)`;
+        line.append(link);
+        created += 1;
+      } catch (error) {
+        line.textContent = `${group.managerName} · ${group.clientName}: ${error.message}`;
+      }
+      links.append(line);
+    }
+    toast(`${created} rascunho(s) pronto(s) no Outlook. ${groups.length - created + missing.length} pendência(s).`);
   } catch (error) {
-    toast(error.message || 'Não foi possível gerar os ZIPs.');
+    toast(error.message || 'Não foi possível preparar os rascunhos.');
   } finally {
     restoreSubmitButton(button, original);
     monthField.disabled = false;
@@ -7613,17 +7687,17 @@ function renderStatusReportOptions() {
   }).join('');
   const select = $('#statusReportAllocatedSelect');
   if (select) {
-    const current = select.value || allocateds[0]?.id || consultantReport?.allocatedId || '';
+    const current = select.value || consultantReport?.allocatedId || '';
     const syntheticOption = consultantReport && !allocateds.some((allocated) => allocated.id === consultantReport.allocatedId)
       ? `<option value="${escapeHtml(consultantReport.allocatedId || '')}">${escapeHtml([consultantReport.consultantName, consultantReport.clientName].filter(Boolean).join(' - '))}</option>`
       : '';
-    select.innerHTML = options || syntheticOption || '<option value="">Nenhum alocado ativo</option>';
+    select.innerHTML = options || syntheticOption
+      ? '<option value="">Selecione</option>' + options + syntheticOption
+      : '<option value="">Nenhum alocado ativo</option>';
     select.value = allocateds.some((allocated) => allocated.id === current)
       ? current
-      : consultantReport?.allocatedId || allocateds[0]?.id || '';
+      : consultantReport?.allocatedId || '';
   }
-  const reportDate = $('#statusReportForm input[name="reportDate"]');
-  if (reportDate && !reportDate.value) reportDate.value = new Date().toISOString().slice(0, 10);
   const filterAllocated = $('#statusReportFilterAllocated');
   if (filterAllocated) {
     const current = filterAllocated.value;
@@ -7700,7 +7774,7 @@ function renderStatusReportManagement() {
         <td>${escapeHtml(statusReportDeliveryStatus(report))}</td>
         <td>${escapeHtml(statusReportDateTimeLabel(report.consultantSubmittedAt))}</td>
         <td>${escapeHtml(statusReportDateTimeLabel(report.monthlyEmailLastReminderAt))}</td>
-        <td><div class="stage-actions">${report.virtualMissing ? '' : `<button class="secondary-action compact-action" type="button" data-preview-status-report="${escapeHtml(report.id)}">Abrir</button><button class="danger-action compact-action" type="button" data-delete-status-report="${escapeHtml(report.id)}">Excluir</button>`}<button class="secondary-action compact-action" type="button" data-wapp-status-report="${escapeHtml(report.id)}">Wapp</button></div></td>
+        <td><div class="stage-actions">${report.virtualMissing ? '' : `<button class="secondary-action compact-action" type="button" data-preview-status-report="${escapeHtml(report.id)}">Abrir</button>`}<button class="secondary-action compact-action" type="button" data-wapp-status-report="${escapeHtml(report.id)}">Wapp</button>${report.virtualMissing ? '' : `<button class="danger-action compact-action" type="button" data-delete-status-report="${escapeHtml(report.id)}">Excluir</button>`}</div></td>
       </tr>
     `).join('') : '<tr><td colspan="10">Nenhum status report encontrado.</td></tr>';
   }
@@ -7757,8 +7831,6 @@ function clearStatusReportForm() {
   if (!form) return;
   form.reset();
   state.editing.statusReportId = '';
-  const dateField = form.elements.reportDate;
-  if (dateField) dateField.value = new Date().toISOString().slice(0, 10);
   const governance = form.elements.governanceNote;
   if (governance) governance.value = '';
   syncStatusReportClientName();
@@ -7851,14 +7923,14 @@ function renderBillingEntrySelectors() {
   if (!select) return;
 
   const allocateds = workHourAllocatedOptions();
-  const current = select.value || allocateds[0]?.id || '';
+  const current = select.value;
   select.innerHTML = allocateds.length
-    ? allocateds.map((allocated) => {
+    ? '<option value="">Selecione</option>' + allocateds.map((allocated) => {
       const clientName = workHourClientName(allocated.id);
       return `<option value="${escapeHtml(allocated.id)}">${escapeHtml([allocated.consultant, clientName].filter(Boolean).join(' - '))}</option>`;
     }).join('')
     : '<option value="">Nenhum alocado ativo disponível</option>';
-  select.value = allocateds.some((allocated) => allocated.id === current) ? current : allocateds[0]?.id || '';
+  select.value = allocateds.some((allocated) => allocated.id === current) ? current : '';
 
   const clientField = $('#billingEntryClientName');
   if (clientField) clientField.value = workHourClientName(select.value);
@@ -7869,9 +7941,9 @@ function renderBillingEntrySelectors() {
   if (projectSelect) {
     const currentProject = projectSelect.value;
     projectSelect.innerHTML = projects.length
-      ? projects.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)}</option>`).join('')
+      ? '<option value="">Selecione</option>' + projects.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)}</option>`).join('')
       : '<option value="">Nenhum projeto ativo cadastrado</option>';
-    projectSelect.value = projects.some((item) => item.id === currentProject) ? currentProject : projects[0]?.id || '';
+    projectSelect.value = projects.some((item) => item.id === currentProject) ? currentProject : '';
   }
 
   const detailed = timesheetModeForAllocated(select.value) === 'detailed';
@@ -7896,11 +7968,11 @@ function renderTimesheetProjectMaintenance() {
   const clients = timesheetProjectClients().slice().sort((a, b) => a.customerName.localeCompare(b.customerName, 'pt-BR', { sensitivity: 'base' }));
   const select = $('#timesheetProjectClientSelect');
   if (select) {
-    const current = select.value || clients[0]?.id || '';
+    const current = select.value;
     select.innerHTML = clients.length
-      ? clients.map((client) => `<option value="${escapeHtml(client.id)}">${escapeHtml(client.customerName)}</option>`).join('')
+      ? '<option value="">Selecione</option>' + clients.map((client) => `<option value="${escapeHtml(client.id)}">${escapeHtml(client.customerName)}</option>`).join('')
       : '<option value="">Nenhum cliente disponível</option>';
-    select.value = clients.some((client) => client.id === current) ? current : clients[0]?.id || '';
+    select.value = clients.some((client) => client.id === current) ? current : '';
   }
   const allowedClientIds = new Set(clients.map((client) => client.id));
   const rows = state.timesheetProjects.filter((project) => allowedClientIds.has(project.clientId))
@@ -8235,9 +8307,10 @@ function getFilteredSelectedCandidates() {
 
   return state.selectedCandidates.filter((candidate) => candidate.stage !== 'Reprovado').filter((candidate) => {
     const opportunity = state.opportunities.find((item) => item.id === candidate.opportunityId);
+    if (opportunity?.status !== 'Open') return false;
     const client = state.clients.find((item) => item.id === opportunity?.clientId);
 
-    if (!type || !value) return opportunity?.status === 'Open';
+    if (!type || !value) return true;
 
     if (type === 'name') {
       return normalizeText(candidate.name).includes(normalizedValue);
@@ -8272,7 +8345,6 @@ function renderSelectedCandidates() {
   const valueInput = $('#selectedCandidateFilterValue');
   const clientSelect = $('#selectedCandidateFilterClientValue');
   const opportunitySelect = $('#selectedCandidateFilterOpportunityValue');
-  const form = $('#selectedCandidateMessageForm');
   const table = $('#selectedCandidateTable');
   const count = $('#selectedCandidateCount');
   if (!typeSelect || !valueInput || !clientSelect || !opportunitySelect || !table || !count) return;
@@ -8314,10 +8386,6 @@ function renderSelectedCandidates() {
 
   const candidates = getFilteredSelectedCandidates();
   count.textContent = candidates.length;
-  if (form) {
-    form.elements.candidateMessage.value = candidates[0]?.candidateMessage || '';
-  }
-
   if (!candidates.length) {
     table.innerHTML = '<tr><td colspan="11">Nenhum candidato selecionado encontrado para o filtro informado.</td></tr>';
     return;
@@ -8339,8 +8407,9 @@ function renderSelectedCandidates() {
         <td>
           <div class="stage-actions">
             ${renderCurriculumObservationsButton(candidate)}
-            <button class="primary-action compact-action" type="button" data-advance-selected-candidate="${candidate.id}">Avançar</button>
             <button class="ghost-action" type="button" data-delete-selected-candidate="${candidate.id}" aria-label="Excluir candidato selecionado">Excluir</button>
+            <button class="primary-action compact-action" type="button" data-advance-selected-candidate="${candidate.id}">Avançar</button>
+            <button class="danger-action compact-action" type="button" data-reject-selected-candidate="${candidate.id}">Reprovar</button>
           </div>
         </td>
       </tr>
@@ -8349,8 +8418,9 @@ function renderSelectedCandidates() {
 }
 
 function renderUsers() {
-  $('#userCount').textContent = state.users.length;
-  $('#userTable').innerHTML = state.users
+  const users = $('#userActiveOnly')?.checked ? state.users.filter((user) => user.active === true) : state.users;
+  $('#userCount').textContent = users.length;
+  $('#userTable').innerHTML = users
     .map(
       (user) => `
         <tr class="clickable-row" data-edit-user="${user.id}">
@@ -9446,7 +9516,7 @@ function render() {
   renderFavoriteCards();
   renderFavoriteMaintenance();
   if (!$('#dashboard')?.classList.contains('dashboard-drill-active')) {
-    renderLauncherDrill();
+    renderLauncherDrill(state.activeLauncherNodeId);
   }
   renderOptions();
   renderDashboardFilters();
@@ -9550,6 +9620,68 @@ function setDashboardInsightsVisible(visible) {
   $('#dashboard')?.classList.toggle('dashboard-drill-active', visible);
 }
 
+function workspacePanel(viewId) {
+  if (viewId === 'forms') return state.activeFormsPanel;
+  if (viewId === 'billingReport') return state.activeBillingReportPanel;
+  if (viewId === 'statusReports') return state.activeStatusReportPanel;
+  return '';
+}
+
+function rememberWorkspaceScreen(editor = false) {
+  const viewId = state.activeView;
+  if (!viewId) return;
+  const last = state.navigationHistory.at(-1);
+  if (editor && last?.editor && last.viewId === viewId) state.navigationHistory.pop();
+  state.navigationHistory.push({
+    viewId,
+    editor,
+    panel: workspacePanel(viewId),
+    launcherNodeId: state.activeLauncherNodeId,
+    dashboardDrill: viewId === 'dashboard' && $('#dashboard')?.classList.contains('dashboard-drill-active'),
+    scrollY: window.scrollY,
+    dashboardAnalyticsMetric: viewId === 'dashboard' && !$('#dashboardAnalyticsModal')?.classList.contains('hidden')
+      ? state.dashboardAnalyticsMetric
+      : ''
+  });
+  if (state.navigationHistory.length > 40) state.navigationHistory.shift();
+}
+
+function openWorkspaceEditor(record, loader, ...args) {
+  if (!record) return;
+  rememberWorkspaceScreen(true);
+  return loader(record, ...args);
+}
+
+function clearWorkspaceEntry(viewId) {
+  if (viewId === 'selectedCandidates') $('#selectedCandidateMessageForm')?.reset();
+  if (viewId === 'workHours') {
+    state.workHourFilter = { allocatedId: '', clientId: '', dateFrom: '', dateTo: '' };
+    ['#workHourFilterAllocated', '#workHourFilterClient', '#workHourFilterDateFrom',
+      '#workHourFilterDateTo', '#workHourCloseAllocatedSelect', '#workHourCloseMonth'].forEach((selector) => {
+      if ($(selector)) $(selector).value = '';
+    });
+    clearWorkHourEditor('workHourForm');
+  }
+  if (viewId === 'billingReport') {
+    state.billingReportFilter = { monthYear: '', clientId: '', allocatedId: '' };
+    clearWorkHourEditor('billingEntryForm');
+    $('#timesheetProjectForm')?.reset();
+    $('#timesheetPeriodForm')?.reset();
+    if ($('#timesheetCockpitMonth')) $('#timesheetCockpitMonth').value = '';
+    if ($('#timesheetCockpitClient')) $('#timesheetCockpitClient').value = '';
+  }
+  if (viewId === 'statusReports') {
+    clearStatusReportForm();
+    if ($('#statusReportSavedMonth')) $('#statusReportSavedMonth').value = '';
+    clearStatusReportBatchLinks();
+  }
+  if (viewId === 'taxReformSimulator') {
+    $('#taxReformSimulatorForm')?.reset();
+    state.taxReformSimulation = null;
+    renderTaxReformSimulator();
+  }
+}
+
 function showView(viewId, options = {}) {
   if (viewId === 'opportunityIntake') {
     if (!state.localIntakeEnabled) { toast('Tela de solicitações DTT não disponível neste ambiente.'); return; }
@@ -9560,15 +9692,12 @@ function showView(viewId, options = {}) {
     showView('dashboard', { skipHistory: true });
     return;
   }
-  if (!options.skipHistory && state.activeView && state.activeView !== viewId) {
-    state.navigationHistory.push({
-      viewId: state.activeView,
-      scrollY: window.scrollY,
-      dashboardAnalyticsMetric: state.activeView === 'dashboard' && !$('#dashboardAnalyticsModal')?.classList.contains('hidden')
-        ? state.dashboardAnalyticsMetric
-        : ''
-    });
-    if (state.navigationHistory.length > 40) state.navigationHistory.shift();
+  const changingScreen = state.activeView !== viewId || (options.panel && options.panel !== workspacePanel(viewId));
+  if (!options.skipHistory && changingScreen) rememberWorkspaceScreen();
+  if (options.panel) {
+    if (viewId === 'forms') state.activeFormsPanel = options.panel;
+    if (viewId === 'billingReport') state.activeBillingReportPanel = options.panel;
+    if (viewId === 'statusReports') state.activeStatusReportPanel = options.panel;
   }
   state.activeView = viewId;
   $$('.view').forEach((view) => view.classList.toggle('active', view.id === viewId));
@@ -9578,6 +9707,7 @@ function showView(viewId, options = {}) {
   document.body.classList.toggle('home-view-active', viewId === 'dashboard');
   document.body.classList.toggle('module-view-active', viewId !== 'dashboard');
   $('#viewTitle').textContent = viewTitles[viewId] || 'Gestão do Negócio Alcateia';
+  if (changingScreen && !options.restoreEntry) clearWorkspaceEntry(viewId);
   if (viewId === 'forms') renderFormsPanel();
   if (viewId === 'billingReport') renderBillingReport();
   if (viewId === 'statusReports') renderStatusReports();
@@ -9591,7 +9721,10 @@ function showView(viewId, options = {}) {
   const token = session.token;
   view?.setAttribute('aria-busy', 'true');
   return loadWorkspaceView(viewId).then((loaded) => {
-    if (loaded && state.activeView === viewId) render();
+    if (loaded && state.activeView === viewId) {
+      render();
+      if (options.restoreScrollY) window.scrollTo({ top: options.restoreScrollY, behavior: 'auto' });
+    }
     return session.token === token && loadedWorkspaceViews.has(viewId);
   }).catch((error) => {
     if (session.token === token && state.activeView === viewId) toast(error.message);
@@ -9602,15 +9735,30 @@ function showView(viewId, options = {}) {
 }
 
 async function goBackOneScreen() {
+  const requestBackButton = state.activeView === 'forms' && $('#formRequestBackButton');
+  if (requestBackButton && requestBackButton.getClientRects().length) {
+    requestBackButton.click();
+    return;
+  }
+  if (state.activeView === 'curriculums' && state.curriculumActiveTab === 'detail' && !state.cvReturnContext) {
+    state.curriculumActiveTab = 'list';
+    renderCurriculumTabs();
+    return;
+  }
   const previous = state.navigationHistory.pop();
   if (!previous) {
     showView('dashboard', { skipHistory: true });
     renderLauncherDrill(state.launcherReturnNodeId || launcherRootId);
     return;
   }
-  const restored = await showView(previous.viewId, { skipHistory: true, restoreScrollY: previous.scrollY });
-  if (restored && state.activeView === previous.viewId && previous.dashboardAnalyticsMetric) {
-    openDashboardAnalytics(previous.dashboardAnalyticsMetric);
+  if (state.activeView === 'curriculums') state.cvReturnContext = null;
+  const restored = await showView(previous.viewId, {
+    skipHistory: true, restoreEntry: true, restoreScrollY: previous.scrollY, panel: previous.panel
+  });
+  if (restored && state.activeView === 'dashboard') {
+    renderLauncherDrill(previous.launcherNodeId);
+    if (previous.dashboardDrill) openDashboardDrill({ scroll: false });
+    if (previous.dashboardAnalyticsMetric) openDashboardAnalytics(previous.dashboardAnalyticsMetric);
   }
 }
 
@@ -9772,9 +9920,9 @@ async function loadCvFilterForEdit(filter, options = {}) {
     coreSkill: filter.coreSkill || '',
     technicalSkills: filter.technicalSkills || '',
     desirableSkills: filter.desirableSkills || '',
-    searchApinfo: filter.searchApinfo,
-    searchLinkedin: filter.searchLinkedin,
-    searchAlcateia: filter.searchAlcateia,
+    searchApinfo: false,
+    searchLinkedin: false,
+    searchAlcateia: true,
     state: filter.state,
     englishLevel: filter.englishLevel,
     matchPercent: filter.matchPercent
@@ -10167,6 +10315,7 @@ function removeLegacySurfaceWindowControls(surface) {
 function ensurePanelReturnButton(surface, heading, actions) {
   const view = surface.closest('.view');
   if (!view || view.id === 'dashboard') return;
+  if ($('#formRequestBackButton', heading)) return;
 
   let button = $('[data-panel-return]', heading);
   if (!button) {
@@ -10627,9 +10776,7 @@ function rememberLauncherReturnForView(viewId, panel = '') {
 }
 
 function returnToPreviousLauncherMenu() {
-  $$('.panel-maximized').forEach((panel) => setSurfaceMaximized(panel, false));
-  $$('.surface-minimized').forEach((panel) => setSurfaceMinimized(panel, false));
-  goBackOneScreen();
+  void goBackOneScreen();
 }
 
 function readLauncherFavoriteIds() {
@@ -10663,17 +10810,9 @@ function createLauncherCard(nodeId, className) {
   button.append(eyebrow, label, description);
   button.addEventListener('click', () => {
     if (node.view) {
-      if (node.view === 'forms' && node.panel) {
-        state.activeFormsPanel = node.panel;
-      }
-      if (node.view === 'billingReport' && node.panel) {
-        state.activeBillingReportPanel = node.panel;
-      }
-      if (node.view === 'statusReports') {
-        state.activeStatusReportPanel = node.panel || (isCurrentUserConsultant() ? 'consultant' : 'editor');
-      }
+      const panel = node.panel || (node.view === 'statusReports' ? (isCurrentUserConsultant() ? 'consultant' : 'editor') : '');
       rememberLauncherReturnForNode(nodeId);
-      showView(node.view);
+      showView(node.view, { panel });
       return;
     }
     if (node.action === 'dashboard') {
@@ -10741,7 +10880,7 @@ function resetFavoriteMaintenance() {
   renderFavoriteMaintenance();
 }
 
-function openDashboardDrill() {
+function openDashboardDrill({ scroll = true } = {}) {
   const title = $('#moduleWorkspaceTitle');
   const subtitle = $('#moduleWorkspaceSubtitle');
   const backButton = $('#moduleBackButton');
@@ -10756,11 +10895,11 @@ function openDashboardDrill() {
     backButton.hidden = false;
     backButton.onclick = () => {
       setDashboardInsightsVisible(false);
-      renderLauncherDrill(launcherRootId);
+      renderLauncherDrill(state.activeLauncherNodeId);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     };
   }
-  $('#dashboard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  if (scroll) $('#dashboard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 function renderLauncherBreadcrumb(nodeId) {
@@ -10811,6 +10950,7 @@ function renderLauncherDrill(nodeId = launcherRootId) {
   setDashboardInsightsVisible(false);
   if (isCurrentUserConsultant()) { renderConsultantHome(); return; }
   const node = launcherNodes[nodeId] || launcherNodes[launcherRootId];
+  state.activeLauncherNodeId = launcherNodes[nodeId] ? nodeId : launcherRootId;
   const title = $('#moduleWorkspaceTitle');
   const subtitle = $('#moduleWorkspaceSubtitle');
   const backButton = $('#moduleBackButton');
@@ -10861,14 +11001,11 @@ function bindNavigation() {
 
   $$('.nav-item').forEach((button) => {
     button.addEventListener('click', () => {
-      if (button.dataset.view === 'billingReport' && button.dataset.billingPanel) {
-        state.activeBillingReportPanel = button.dataset.billingPanel;
-      }
-      if (button.dataset.view === 'statusReports') {
-        state.activeStatusReportPanel = button.dataset.statusPanel || (isCurrentUserConsultant() ? 'consultant' : 'editor');
-      }
+      const panel = button.dataset.view === 'statusReports'
+        ? button.dataset.statusPanel || (isCurrentUserConsultant() ? 'consultant' : 'editor')
+        : button.dataset.billingPanel;
       rememberLauncherReturnForView(button.dataset.view, button.dataset.billingPanel || '');
-      showView(button.dataset.view);
+      showView(button.dataset.view, { panel });
     });
   });
 
@@ -11629,7 +11766,7 @@ function bindForms() {
     if (event.target.closest('button, a, input, select, textarea')) return;
     const row = event.target.closest('[data-edit-form-definition]');
     const definition = state.formDefinitions.find((item) => item.id === row?.dataset.editFormDefinition);
-    if (definition) loadFormDefinitionForEdit(definition);
+    openWorkspaceEditor(definition, loadFormDefinitionForEdit);
   });
 }
 
@@ -11894,6 +12031,7 @@ function bindSelectedCandidateFilters() {
       : type === 'opportunity'
         ? $('#selectedCandidateFilterOpportunityValue')?.value || ''
         : $('#selectedCandidateFilterValue')?.value || '';
+    $('#selectedCandidateMessageForm')?.reset();
     renderSelectedCandidates();
   });
 }
@@ -12067,7 +12205,7 @@ function bindWorkHourActions() {
   $('#workHourMonthList')?.addEventListener('click', (event) => {
     const button = event.target.closest('[data-edit-work-hour]');
     const entry = state.workHours.find((item) => item.id === button?.dataset.editWorkHour);
-    if (entry) loadWorkHourForEdit(entry, 'workHourForm');
+    openWorkspaceEditor(entry, loadWorkHourForEdit, 'workHourForm');
   });
 
   ['#workHourFilterAllocated', '#workHourFilterClient', '#workHourFilterDateFrom', '#workHourFilterDateTo'].forEach((selector) => {
@@ -12105,7 +12243,7 @@ function bindStatusReportActions() {
     clearStatusReportBatchLinks();
     renderSavedStatusReports();
   });
-  $('#statusReportBatchDownload')?.addEventListener('click', downloadStatusReportBatch);
+  $('#statusReportBatchDraft')?.addEventListener('click', prepareStatusReportDraftBatch);
   $('#statusReportAllocatedSelect')?.addEventListener('change', syncStatusReportClientName);
 
   $('#statusReportForm')?.addEventListener('submit', async (event) => {
@@ -12167,7 +12305,7 @@ function bindStatusReportActions() {
     const reportId = row?.dataset.openSavedStatusReport;
     const report = state.statusReports.find((item) => item.id === reportId);
     if (!report) return;
-    loadStatusReportForEdit(report, isCurrentUserConsultant());
+    openWorkspaceEditor(report, loadStatusReportForEdit, isCurrentUserConsultant());
     window.scrollTo({ top: 0, behavior: 'smooth' });
   });
 
@@ -12213,7 +12351,7 @@ function bindStatusReportActions() {
     if (event.target.closest('button, a, input, select, textarea')) return;
     const row = event.target.closest('[data-edit-status-report-message]');
     const message = state.statusReportMessages.find((item) => item.id === row?.dataset.editStatusReportMessage);
-    if (message) loadStatusReportMessageForEdit(message);
+    openWorkspaceEditor(message, loadStatusReportMessageForEdit);
   });
 
   $('#statusReportMessageFilterClient')?.addEventListener('change', renderStatusReportMessages);
@@ -12336,7 +12474,7 @@ function bindBillingReportActions() {
   $('#billingEntryMonthList')?.addEventListener('click', (event) => {
     const button = event.target.closest('[data-edit-work-hour]');
     const entry = state.workHours.find((item) => item.id === button?.dataset.editWorkHour);
-    if (entry) loadWorkHourForEdit(entry, 'billingEntryForm');
+    openWorkspaceEditor(entry, loadWorkHourForEdit, 'billingEntryForm');
   });
 
   ['#billingReportMonthFilter', '#billingReportClientFilter', '#billingReportAllocatedFilter'].forEach((selector) => {
@@ -12497,7 +12635,7 @@ function bindBusinessCalendarActions() {
     if (event.target.closest('button, a, input, select, textarea')) return;
     const row = event.target.closest('[data-edit-business-calendar]');
     const entry = state.businessCalendar.find((item) => item.id === row?.dataset.editBusinessCalendar);
-    if (entry) loadBusinessCalendarForEdit(entry);
+    openWorkspaceEditor(entry, loadBusinessCalendarForEdit);
   });
 
   $('#openBusinessCalendarFromProjection')?.addEventListener('click', () => {
@@ -12509,7 +12647,8 @@ function bindBusinessCalendarActions() {
 function applyTaxReformScenarioPreset() {
   const form = $('#taxReformSimulatorForm');
   if (!form) return;
-  const scenarioKey = form.elements.scenario.value || 'probable';
+  const scenarioKey = form.elements.scenario.value;
+  if (!scenarioKey) return;
   const preset = taxReformScenarioPresets[scenarioKey] || taxReformScenarioPresets.probable;
   if (scenarioKey !== 'custom') {
     form.elements.cbsRate.value = preset.cbsRate;
@@ -12527,6 +12666,7 @@ function bindTaxReformSimulatorActions() {
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     applyTaxReformScenarioPreset();
+    if (!form.reportValidity()) return;
     state.taxReformSimulation = calculateTaxReformSimulation(form);
     renderTaxReformSimulator();
     toast('Simulacao calculada.');
@@ -12587,8 +12727,8 @@ function bindHuntingFilters() {
 function bindDashboardFilters() {
   $('#openAllocatedDashboardButton')?.addEventListener('click', () => openAllocatedMaintenance());
   $('#financeProjectionCards')?.addEventListener('click', (event) => {
-    const card = event.target.closest('[data-open-active-allocateds]');
-    if (card) openActiveAllocatedsFromProjection();
+    const card = event.target.closest('[data-projection-month]');
+    if (card) openFinanceProjectionDetails(card.dataset.projectionMonth);
   });
 
   $('#allocatedPie')?.addEventListener('click', (event) => {
@@ -12787,9 +12927,9 @@ function currentCvSearchSourcePayload() {
   return {
     ...formPayload(form),
     resultLimit: 50,
-    searchApinfo: Boolean(form?.elements.searchApinfo?.checked),
-    searchLinkedin: Boolean(form?.elements.searchLinkedin?.checked),
-    searchAlcateia: Boolean(form?.elements.searchAlcateia?.checked)
+    searchApinfo: false,
+    searchLinkedin: false,
+    searchAlcateia: true
   };
 }
 
@@ -13015,6 +13155,20 @@ function openNextWhatsappLink(targetWindow = null) {
 
 function bindSelectedCandidateActions() {
   $('#selectedCandidateTable')?.addEventListener('click', async (event) => {
+    const rejectButton = event.target.closest('[data-reject-selected-candidate]');
+    if (rejectButton) {
+      const candidate = state.selectedCandidates.find((item) => item.id === rejectButton.dataset.rejectSelectedCandidate);
+      if (!candidate) return;
+      const originalText = setSubmitButtonBusy(rejectButton, 'Reprovando...');
+      try {
+        await rejectSelectedOpportunityCandidate(candidate);
+      } catch (error) {
+        toast(error.message || 'Não foi possível reprovar o candidato nesta oportunidade.');
+      } finally {
+        restoreSubmitButton(rejectButton, originalText);
+      }
+      return;
+    }
     const advanceButton = event.target.closest('[data-advance-selected-candidate]');
     if (advanceButton) {
       const candidate = state.selectedCandidates.find((item) => item.id === advanceButton.dataset.advanceSelectedCandidate);
@@ -13185,7 +13339,7 @@ function bindEditableRows() {
     if (event.target.closest('button, a, input, select, textarea')) return;
     const row = event.target.closest('[data-edit-client]');
     const client = state.clients.find((item) => item.id === row?.dataset.editClient);
-    if (client) loadClientForEdit(client);
+    openWorkspaceEditor(client, loadClientForEdit);
   });
 
   $('#contactClientTable')?.addEventListener('click', async (event) => {
@@ -13213,7 +13367,7 @@ function bindEditableRows() {
     if (event.target.closest('button, a, input, select, textarea')) return;
     const row = event.target.closest('[data-edit-contact-client]');
     const contact = state.contactClients.find((item) => item.id === row?.dataset.editContactClient);
-    if (contact) loadContactClientForEdit(contact);
+    openWorkspaceEditor(contact, loadContactClientForEdit);
   });
 
   $('#contactClientListModalTable')?.addEventListener('click', async (event) => {
@@ -13253,7 +13407,7 @@ function bindEditableRows() {
     if (event.target.closest('button, a, input, select, textarea')) return;
     const row = event.target.closest('[data-edit-faturamento]');
     const item = state.faturamento.find((faturamentoItem) => faturamentoItem.id === row?.dataset.editFaturamento);
-    if (item) loadFaturamentoForEdit(item);
+    openWorkspaceEditor(item, loadFaturamentoForEdit);
   });
 
   $('#opportunityTable').addEventListener('click', (event) => {
@@ -13265,7 +13419,7 @@ function bindEditableRows() {
     if (event.target.closest('button, a, input, select, textarea')) return;
     const row = event.target.closest('[data-edit-opportunity]');
     const opportunity = state.opportunities.find((item) => item.id === row?.dataset.editOpportunity);
-    if (opportunity) loadOpportunityForEdit(opportunity);
+    openWorkspaceEditor(opportunity, loadOpportunityForEdit);
   });
 
   $('#opportunityLinkedCandidatesButton')?.addEventListener('click', () => {
@@ -13367,7 +13521,7 @@ function bindEditableRows() {
     if (opportunity) {
       const candidate = state.candidates.find((item) => item.id === row?.dataset.editHuntingCandidate)
         ?? state.candidates.find((item) => item.opportunityId === opportunity.id);
-      loadHuntingForEdit(opportunity, candidate);
+      openWorkspaceEditor(opportunity, loadHuntingForEdit, candidate);
     }
   });
 
@@ -13375,35 +13529,36 @@ function bindEditableRows() {
     if (event.target.closest('button, a, input, select, textarea')) return;
     const row = event.target.closest('[data-edit-candidate]');
     const candidate = state.candidates.find((item) => item.id === row?.dataset.editCandidate);
-    if (candidate) loadCandidateForEdit(candidate);
+    openWorkspaceEditor(candidate, loadCandidateForEdit);
   });
 
   $('#allocatedTable').addEventListener('click', (event) => {
     if (event.target.closest('button, a, input, select, textarea')) return;
     const row = event.target.closest('[data-edit-allocated]');
     const allocated = state.allocateds.find((item) => item.id === row?.dataset.editAllocated);
-    if (allocated) loadAllocatedForEdit(allocated);
+    openWorkspaceEditor(allocated, loadAllocatedForEdit);
   });
 
   $('#rateCardTable')?.addEventListener('click', (event) => {
     if (event.target.closest('button, a, input, select, textarea')) return;
     const row = event.target.closest('[data-edit-rate-card]');
     const rateCard = state.rateCards.find((item) => item.id === row?.dataset.editRateCard);
-    if (rateCard) loadRateCardForEdit(rateCard);
+    openWorkspaceEditor(rateCard, loadRateCardForEdit);
   });
 
   $('#candidatePoolTable')?.addEventListener('click', (event) => {
     if (event.target.closest('button, a, input, select, textarea')) return;
     const row = event.target.closest('[data-edit-candidate-pool]');
     const item = state.candidatePool.find((candidatePoolItem) => candidatePoolItem.id === row?.dataset.editCandidatePool);
-    if (item) loadCandidatePoolForEdit(item);
+    openWorkspaceEditor(item, loadCandidatePoolForEdit);
   });
 
+  $('#userActiveOnly')?.addEventListener('change', renderUsers);
   $('#userTable').addEventListener('click', (event) => {
     if (event.target.closest('button, a, input, select, textarea')) return;
     const row = event.target.closest('[data-edit-user]');
     const user = state.users.find((item) => item.id === row?.dataset.editUser);
-    if (user) loadUserForEdit(user);
+    openWorkspaceEditor(user, loadUserForEdit);
   });
 }
 
@@ -13413,6 +13568,9 @@ function bindCurriculumSearch() {
   const next = $('#curriculumNextPage');
   const search = async (page = 1, filters = null) => {
     if (button?.disabled) return;
+    curriculumDetailRequest += 1;
+    state.curriculumActiveTab = 'list';
+    renderCurriculumTabs();
     const name = filters?.name ?? $('#curriculumSearchName')?.value.trim() ?? '';
     const skills = filters?.skills ?? $('#curriculumSearchSkills')?.value.trim() ?? '';
     if (!name && !skills) {
@@ -13579,7 +13737,8 @@ function bindCurriculumSelection() {
     if (!context) return;
     state.cvReturnContext = null;
     state.editing.cvFilterId = context.filterId;
-    if (!await showView('cvFilters') || state.activeView !== 'cvFilters') return;
+    if (state.navigationHistory.at(-1)?.viewId === 'cvFilters') state.navigationHistory.pop();
+    if (!await showView('cvFilters', { skipHistory: true, restoreEntry: true }) || state.activeView !== 'cvFilters') return;
     const filter = selectedCvFilter();
     if (filter) await loadCvFilterForEdit(filter, { silent: true });
     renderCvSearchResults();

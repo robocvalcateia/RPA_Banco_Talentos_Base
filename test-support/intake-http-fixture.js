@@ -6,14 +6,15 @@ import { fileURLToPath } from 'node:url';
 import { hashPassword } from '../db.js';
 
 const repo=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
-export async function startIntakeQa({port,keep=false,data={}}={}) {
+export async function startIntakeQa({port,keep=false,data={},intakeOnly=true}={}) {
   await fs.mkdir(path.join(repo,'tmp'),{recursive:true});
   const root=await fs.mkdtemp(path.join(repo,'tmp','intake-qa-'));
   for(const entry of await fs.readdir(repo)) if(entry.endsWith('.js') || entry==='package.json') await fs.copyFile(path.join(repo,entry),path.join(root,entry));
   await fs.cp(path.join(repo,'public'),path.join(root,'public'),{recursive:true});
   await fs.cp(path.join(repo,'resources'),path.join(root,'resources'),{recursive:true});
-  await fs.mkdir(path.join(root,'data','intake-local'),{recursive:true});
-  const file=path.join(root,'data','intake-local','database.json');
+  const dataDir=intakeOnly?path.join(root,'data','intake-local'):path.join(root,'data');
+  await fs.mkdir(dataDir,{recursive:true});
+  const file=path.join(dataDir,'database.json');
   const password='Qa-local-only-2026!';
   const users=[
     ['qa-a','Revisor QA A','gerson@alcateiaconsulting.com.br','Admin'],
@@ -25,11 +26,12 @@ export async function startIntakeQa({port,keep=false,data={}}={}) {
     {id:'qa-fi',id_controle:'qa-fi',nome:'QA Consultor FI',endereco:'Niterói/RJ',telefone:'21999990000',experiencia_profissional:'Consultor SAP FI. Experiência em implementação SAP FI e configuração FI-GL, FI-AR, FI-AP e FI-AA. Inglês avançado.'},
     {id:'qa-mm',id_controle:'qa-mm',nome:'QA Consultor MM',endereco:'São Paulo/SP',experiencia_profissional:'Consultor SAP MM. Implementação e configuração SAP MM.'},
     {id:'qa-pmo',id_controle:'qa-pmo',nome:'QA PMO',endereco:'São Paulo/SP',experiencia_profissional:'Gerente de projetos. Implantação de ERP. Compras, orçamento e contratos.'}
-  ],selectedCandidates:[],candidateMovements:[],opportunityIntakes:[],intakeNotifications:[],intakeRuntime:[]};
+  ],allocateds:[{id:'qa-allocation',clientId:'dtt',consultant:'Consultor QA',consultantEmail:'consultor@example.test',active:true}],
+  selectedCandidates:[],candidateMovements:[],opportunityIntakes:[],intakeNotifications:[],intakeRuntime:[]};
   await fs.writeFile(file,JSON.stringify({...state,...data}));
   if(!port){const listener=net.createServer();await new Promise(resolve=>listener.listen(0,'127.0.0.1',resolve));port=listener.address().port;await new Promise(resolve=>listener.close(resolve));}
   const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>/^(path|systemroot|windir|temp|tmp|userprofile|appdata|localappdata|comspec|pathext|home)$/i.test(key)));
-  Object.assign(env,{LOCAL_INTAKE_MODE:'true',NODE_ENV:'test',PORT:String(port),MONGODB_APP_COLLECTIONS:'false',MONGODB_APP_REQUIRED:'false',EMAIL_INBOX_SCHEDULE_ENABLED:'false',STATUS_REPORT_REMINDER_ENABLED:'false',FORM_REMINDER_ENABLED:'false'});
+  Object.assign(env,{LOCAL_INTAKE_MODE:String(intakeOnly),NODE_ENV:'test',PORT:String(port),MONGODB_APP_COLLECTIONS:'false',MONGODB_APP_REQUIRED:'false',EMAIL_INBOX_SCHEDULE_ENABLED:'false',STATUS_REPORT_REMINDER_ENABLED:'false',FORM_REMINDER_ENABLED:'false'});
   const child=spawn(process.execPath,['server.js'],{cwd:root,env,windowsHide:true,stdio:['ignore','pipe','pipe']});
   let logs='';child.stdout.on('data',chunk=>logs+=chunk);child.stderr.on('data',chunk=>logs+=chunk);
   const base='http://127.0.0.1:'+port;

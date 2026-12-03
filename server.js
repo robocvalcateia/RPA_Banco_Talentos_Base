@@ -264,6 +264,12 @@ import {
 import { repairUnicodeText, sanitizeUnicodeValue } from './text-utils.js';
 import { curriculumCatalogEntry, pageCurriculums, workspaceBootstrapScope } from './workspace-bootstrap.js';
 import {
+  checkStatusReportDraftMailbox,
+  createStatusReportOutlookDraft,
+  statusReportDraftPlan,
+  statusReportDraftRequestLimit
+} from './status-report-drafts.js';
+import {
   createCurriculumInMongo,
   deleteCurriculumFromMongo,
   getCurriculumCatalogFromMongo,
@@ -285,7 +291,7 @@ const UPLOAD_DIR = path.join(PUBLIC_DIR, 'uploads');
 const LEGACY_PROCESSOR_DIR = path.join(__dirname, 'legacy_banco_talentos');
 const CURRICULUM_TEMPLATE_DIR = path.join(__dirname, 'assets', 'templates', 'dtt');
 const ALLOCATED_TEMPLATE_DIR = path.join(__dirname, 'assets', 'templates', 'allocateds');
-const APP_VERSION = '20261202-scoped-bootstrap-v2';
+const APP_VERSION = '20261203-operational-batch-v1';
 const ALCATEIA_EMAIL_DOMAIN = 'alcateiaconsulting.com.br';
 const PRODUCTION_RENDER_SERVICE = 'rpa-banco-talentos-5v5r';
 const PRODUCTION_RENDER_HOST = 'rpa-banco-talentos-5v5r.onrender.com';
@@ -389,15 +395,14 @@ await seedUsersFromEnv();
 async function syncAllocatedConsultantUsersOnStartup() {
   const db = await readDatabaseCollections(['allocateds', 'users']);
   const activeAllocateds = db.allocateds.filter((allocated) => allocated.active === true && allocated.consultantEmail);
-  let changed = false;
+  const before = JSON.stringify(db.users);
 
   for (const allocated of activeAllocateds) {
-    const before = JSON.stringify(db.users);
     syncAllocatedConsultantUser(db, allocated);
-    if (JSON.stringify(db.users) !== before) changed = true;
   }
+  for (const user of db.users) syncConsultantAllocationAccess(db, user);
 
-  if (changed) {
+  if (JSON.stringify(db.users) !== before) {
     await writeDatabaseCollections(db, ['users']);
     console.log(`[sync-allocated-users] ${activeAllocateds.length} alocado(s) ativo(s) verificados para usuarios consultores`);
   }
@@ -1773,7 +1778,7 @@ function activeAllocatedsForUser(allocateds = [], user = {}) {
   return allocateds.filter((allocated) => {
     if (allocated.active !== true) return false;
     const allocatedEmail = String(allocated.consultantEmail || '').trim().toLowerCase();
-    if (email && allocatedEmail && allocatedEmail === email) return true;
+    if (email && allocatedEmail) return allocatedEmail === email;
     return name && simplifyFormText(allocated.consultant || '') === name;
   });
 }
@@ -1789,52 +1794,51 @@ function syncAllocatedConsultantUser(db, allocated) {
   db.users = Array.isArray(db.users) ? db.users : [];
   db.allocateds = Array.isArray(db.allocateds) ? db.allocateds : [];
   let user = db.users.find((item) => String(item.email || '').trim().toLowerCase() === email);
-  const timestamp = toISODate();
-  const hasActiveAllocation = db.allocateds.some((item) => (
-    String(item.consultantEmail || '').trim().toLowerCase() === email
-    && item.active === true
-  ));
-  if (!user && !hasActiveAllocation) return null;
-  if (!user) {
-    user = {
-      id: createId('user', allocated.consultant || email),
-      name: allocated.consultant || email,
-      email,
-      role: 'Consultor',
-      passwordHash: hashPassword('Alcateia123'),
-      mustChangePassword: true,
-      active: hasActiveAllocation,
-      createdAt: timestamp,
-      updatedAt: timestamp
-    };
-    db.users.push(user);
+  if (user) {
+    syncConsultantAllocationAccess(db, user);
     return user;
   }
-
-  user.name = user.name || allocated.consultant || email;
-  user.role = user.role || 'Consultor';
-  user.active = hasActiveAllocation;
-  if (!user.passwordHash) {
-    user.passwordHash = hashPassword('Alcateia123');
-    user.mustChangePassword = true;
-  }
-  user.updatedAt = timestamp;
+  const timestamp = toISODate();
+  if (!activeAllocatedsForUser(db.allocateds, { email }).length) return null;
+  user = {
+    id: createId('user', allocated.consultant || email),
+    name: allocated.consultant || email,
+    email,
+    role: 'Consultor',
+    passwordHash: hashPassword('Alcateia123'),
+    mustChangePassword: true,
+    active: true,
+    createdAt: timestamp,
+    updatedAt: timestamp
+  };
+  db.users.push(user);
   return user;
 }
 
+function syncConsultantAllocationAccess(db, user) {
+  if (!isConsultantUser(user)) return;
+  const allocated = activeAllocatedsForUser(db.allocateds, user).length > 0;
+  if (!allocated && user.active !== false) {
+    user.active = false;
+    user.inactiveByAllocation = true;
+    user.updatedAt = toISODate();
+  } else if (allocated && user.inactiveByAllocation === true) {
+    user.active = true;
+    delete user.inactiveByAllocation;
+    user.updatedAt = toISODate();
+  }
+}
+
 function syncAllocatedConsultantUserAfterChange(db, allocated) {
-  const email = String(allocated?.consultantEmail || '').trim().toLowerCase();
-  const user = syncAllocatedConsultantUser(db, allocated);
-  if (!email) return user;
-  const currentUser = user || db.users?.find((item) => String(item.email || '').trim().toLowerCase() === email);
-  if (!currentUser) return null;
-  const hasActiveAllocation = (db.allocateds || []).some((item) => (
-    String(item.consultantEmail || '').trim().toLowerCase() === email
-    && item.active === true
-  ));
-  currentUser.active = hasActiveAllocation;
-  currentUser.updatedAt = toISODate();
-  return currentUser;
+  syncAllocatedConsultantUser(db, allocated);
+  for (const user of db.users) syncConsultantAllocationAccess(db, user);
+}
+
+async function canAccessWithUserAccount(user) {
+  if (user.active !== true) return false;
+  if (!isConsultantUser(user)) return true;
+  const db = await readDatabaseCollections(['allocateds']);
+  return activeAllocatedsForUser(db.allocateds, user).length > 0;
 }
 
 function appendCandidateMovement(db, candidate, action, user = {}, observation = '') {
@@ -2646,7 +2650,7 @@ export function buildCandidateLifecycleMessage(type, candidateName, opportunityN
   if (type === 'rejected') {
     return [`Olá ${name}`, '', ['closed', 'lost'].includes(String(opportunityStatus).toLowerCase())
         ? `Informamos que a oportunidade ${opportunity || 'à qual você estava vinculado(a)'} foi encerrada. Por esse motivo, sua participação neste processo seletivo foi concluída.`
-        : 'Encaminhamos os seus dados para o cliente e, após criteriosa avaliação, ele decidiu seguir com outros candidatos.', '', 'Não se preocupe. Você continuará fazendo parte do nosso pool de candidatos e seu CV continuará sob avaliação. Em breve, assim que uma nova oportunidade tiver aderência ao seu perfil, entraremos em contato.', '', 'Atenciosamente'].join('\n');
+        : `Sua participação no processo seletivo para ${opportunity ? `a oportunidade ${opportunity}` : 'esta oportunidade'} foi encerrada.`, '', 'Agradecemos seu interesse e o tempo dedicado ao processo seletivo.', '', 'Atenciosamente,', 'Alcateia Consulting'].join('\n');
   }
   throw new Error(`Tipo de mensagem de candidato inválido: ${type}`);
 }
@@ -4104,9 +4108,9 @@ async function authenticateRequest(request, response) {
     return null;
   }
 
-  if (user.active === false) {
+  if (!await canAccessWithUserAccount(user)) {
     sessions.delete(token);
-    sendError(response, 403, 'Usuário inativo. A sessão foi encerrada.');
+    sendJson(response, 403, { error: 'Usuário inativo. A sessão foi encerrada.', code: 'USER_INACTIVE' });
     return null;
   }
 
@@ -4118,17 +4122,22 @@ async function ensureAuthDatabase(auth) {
   return auth.db;
 }
 
-async function readRequestBodyBuffer(request) {
+async function readRequestBodyBuffer(request, maxBytes = Infinity) {
+  const tooLarge = () => Object.assign(new Error('O tamanho dos anexos ultrapassa o limite desta operação.'), { statusCode: 413 });
+  if (Number(request.headers?.['content-length']) > maxBytes) throw tooLarge();
   const chunks = [];
+  let bytes = 0;
   for await (const chunk of request) {
+    bytes += chunk.length;
+    if (bytes > maxBytes) throw tooLarge();
     chunks.push(chunk);
   }
 
   return chunks.length ? Buffer.concat(chunks) : Buffer.alloc(0);
 }
 
-async function readJsonBody(request) {
-  const buffer = await readRequestBodyBuffer(request);
+async function readJsonBody(request, maxBytes) {
+  const buffer = await readRequestBodyBuffer(request, maxBytes);
   if (!buffer.length) return {};
   const raw = buffer.toString('utf8');
   return raw ? sanitizeUnicodeValue(JSON.parse(raw)) : {};
@@ -4831,7 +4840,7 @@ async function handleApi(request, response) {
         sendError(response, 401, 'Usuario ou senha invalidos.');
         return;
       }
-      if (user.active === false) {
+      if (!await canAccessWithUserAccount(user)) {
         sendError(response, 403, 'Usuario inativo. Procure o administrador.');
         return;
       }
@@ -6038,7 +6047,7 @@ async function handleApi(request, response) {
 
     if (request.method === 'POST' && pathname === '/api/users') {
       const payload = await readJsonBody(request);
-      const db = await readDatabaseCollections(['users']);
+      const db = await readDatabaseCollections(['users', 'allocateds']);
       const email = String(payload.email ?? '').trim().toLowerCase();
       const user = {
         id: createId('user', payload.name || email),
@@ -6065,6 +6074,7 @@ async function handleApi(request, response) {
         return;
       }
 
+      syncConsultantAllocationAccess(db, user);
       db.users.push(user);
       await writeDatabaseCollections(db, ['users']);
       sendJson(response, 201, sanitizeUser(user));
@@ -6074,7 +6084,7 @@ async function handleApi(request, response) {
     if (request.method === 'PATCH' && pathname.startsWith('/api/users/')) {
       const userId = pathname.split('/').at(-1);
       const payload = await readJsonBody(request);
-      const db = await readDatabaseCollections(['users']);
+      const db = await readDatabaseCollections(['users', 'allocateds']);
       const user = db.users.find((item) => item.id === userId);
       const email = String(payload.email ?? '').trim().toLowerCase();
 
@@ -6100,7 +6110,13 @@ async function handleApi(request, response) {
       user.email = email;
       user.emailSignature = normalizeEmailSignature(payload.emailSignature || payload.signature || '');
       user.role = nextRole;
-      user.active = payload.active === undefined ? user.active !== false : String(payload.active) !== 'false';
+      if (payload.active !== undefined) {
+        const active = String(payload.active) !== 'false';
+        if (user.active !== active) delete user.inactiveByAllocation;
+        user.active = active;
+      }
+      if (!isConsultantUser(user)) delete user.inactiveByAllocation;
+      syncConsultantAllocationAccess(db, user);
       if (payload.resetPassword === true) {
         const defaultPassword = String(payload.password || 'Alcateia123');
         if (defaultPassword.length < 6) {
@@ -7220,6 +7236,9 @@ async function handleApi(request, response) {
       const runtimeFilter = normalizeCvFilter({
         ...filter,
         ...payload,
+        searchApinfo: false,
+        searchLinkedin: false,
+        searchAlcateia: true,
         jobDescription: db.opportunities.find((item) => item.id === filter.opportunityId)?.jobDescription || '',
         mandatorySkills: String(payload.coreSkill ?? filter.coreSkill ?? '').trim(),
         locations: '',
@@ -8270,6 +8289,38 @@ async function handleApi(request, response) {
       const message = buildStatusReportConsultantMessage({ report, allocated, db, type: report.monthlyEmailSentAt ? 'reminder' : 'invite' });
       if (!message.text) { sendError(response, 422, 'Cadastre o e-mail do consultor para compor a mensagem.'); return; }
       sendJson(response, 200, { url: `https://wa.me/${phone}?text=${encodeURIComponent(message.text)}` });
+      return;
+    }
+
+    if (['GET', 'POST'].includes(request.method) && pathname === '/api/status-reports/outlook-drafts') {
+      if (requireAdmin(response, auth.user, 'Apenas administradores podem preparar rascunhos de status report.')) return;
+      const mailbox = String(auth.user.email || '').trim().toLowerCase();
+      if (!isAlcateiaSenderEmail(mailbox)) {
+        sendError(response, 403, 'Use sua conta corporativa da Alcateia para preparar os rascunhos.');
+        return;
+      }
+
+      const payload = request.method === 'POST' ? await readJsonBody(request, statusReportDraftRequestLimit) : null;
+      const month = String(payload?.month ?? route.searchParams.get('month') ?? '').trim();
+      const db = await readDatabaseCollections(['clients', 'allocateds', 'statusReports']);
+      const plan = statusReportDraftPlan(db, month);
+      if (request.method === 'GET') {
+        if (plan.groups.length || route.searchParams.get('checkMailbox') === '1') {
+          const token = await withTimeout(getGraphAccessTokenForDiagnostics(), 15000, 'Tempo esgotado na autenticação Microsoft.');
+          await checkStatusReportDraftMailbox(token, mailbox);
+        }
+        sendJson(response, 200, plan);
+        return;
+      }
+
+      const group = plan.groups.find((item) => item.id === payload.groupId);
+      if (!group) {
+        sendError(response, 409, 'O lote mudou. Consulte novamente o mês para preparar os rascunhos.');
+        return;
+      }
+      const accessToken = await withTimeout(getGraphAccessTokenForDiagnostics(), 15000, 'Tempo esgotado na autenticação Microsoft.');
+      const draft = await createStatusReportOutlookDraft({ accessToken, mailbox, group, files: payload.files });
+      sendJson(response, 200, draft);
       return;
     }
 

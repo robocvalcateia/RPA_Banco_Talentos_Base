@@ -13,7 +13,8 @@ test('Voltar usa histórico de uma tela e preserva a tela anterior', () => {
   assert.match(app, /navigationHistory:\s*\[\]/);
   assert.match(app, /function goBackOneScreen\(\)/);
   assert.match(app, /state\.navigationHistory\.pop\(\)/);
-  assert.match(app, /showView\(previous\.viewId, \{ skipHistory: true, restoreScrollY: previous\.scrollY \}\)/);
+  assert.match(app, /showView\(previous\.viewId, \{\s*skipHistory: true, restoreEntry: true, restoreScrollY: previous\.scrollY, panel: previous\.panel/);
+  assert.match(app, /renderLauncherDrill\(previous\.launcherNodeId\)/);
   assert.match(app, /button\.addEventListener\('click', returnToPreviousLauncherMenu\)/);
 });
 

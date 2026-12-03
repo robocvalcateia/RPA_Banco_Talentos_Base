@@ -134,7 +134,7 @@ test('seleção e reprovação disparam uma vez por ciclo e registram envio', as
   assert.equal(ctx.sent.length, 2);
   assert.deepEqual(ctx.audits.map(row => row.status), ['sending', 'sent', 'sending', 'sent']);
   assert.match(ctx.sent[0].text, /aderência à oportunidade Desenvolvedor/);
-  assert.match(ctx.sent[1].text, /outros candidatos/);
+  assert.match(ctx.sent[1].text, /participa.*foi encerrada/);
   assert.equal(ctx.snapshots[0].notifications[0].status, 'sending');
   assert.equal(ctx.snapshots.at(-1).notifications[1].status, 'sent');
   ctx.record.processCycle = 2;

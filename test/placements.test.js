@@ -386,9 +386,9 @@ test('mensagens automáticas usam candidato oportunidade e saudação final defi
   assert.match(selected, /Olá Ana Silva/);
   assert.match(selected, /aderência à oportunidade Consultor SAP FI/);
   assert.match(selected, /Atenciosamente$/);
-  assert.match(rejected, /decidiu seguir com outros candidatos/);
-  assert.match(rejected, /pool de candidatos/);
-  assert.match(rejected, /Atenciosamente$/);
+  assert.match(rejected, /participa.*foi encerrada/);
+  assert.match(rejected, /Agradecemos seu interesse/);
+  assert.match(rejected, /Atenciosamente,\nAlcateia Consulting$/);
 });
 
 test('novo ciclo reabre candidato terminal na mesma oportunidade', () => {
