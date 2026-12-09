@@ -35,7 +35,8 @@ function columnIndex(reference = '') {
 }
 
 function normalizedZipPath(base, target) {
-  const parts = `${base}/${String(target || '').replace(/^\//, '')}`.replace(/\\/g, '/').split('/');
+  const relative = String(target || '').replace(/\\/g, '/');
+  const parts = (relative.startsWith('/') ? relative : `${base}/${relative}`).split('/');
   const normalized = [];
   for (const part of parts) {
     if (!part || part === '.') continue;
@@ -68,8 +69,15 @@ function worksheetRows(xml, sharedStrings) {
   return result;
 }
 
-export function parseXlsxWorkbook(buffer) {
-  const files = unzipSync(new Uint8Array(buffer));
+export function parseXlsxWorkbook(buffer, { maxUncompressedBytes = Infinity } = {}) {
+  let expandedBytes = 0;
+  const files = unzipSync(new Uint8Array(buffer), {
+    filter({ originalSize }) {
+      expandedBytes += originalSize;
+      if (expandedBytes > maxUncompressedBytes) throw new Error('O conteúdo da planilha é grande demais para a importação.');
+      return true;
+    }
+  });
   const read = (name) => files[name] ? strFromU8(files[name]) : '';
   const workbookXml = read('xl/workbook.xml');
   const relationshipXml = read('xl/_rels/workbook.xml.rels');

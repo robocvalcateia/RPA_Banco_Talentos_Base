@@ -1,5 +1,6 @@
 import { writeEmailLog, readEmailLogs, lifecycleLog, legacyEmailLogs, queryEmailLogs, receivedMessageLog } from './email-logs.js';
 import http from 'node:http';
+import { handleAllocatedMonthly } from './allocated-monthly.js';
 import { createIntakeStore, matchIntakeCandidates } from './opportunity-intake.js';
 import { createMongoIntakeAdapter } from './intake-mongo.js';
 import { createHourlyIntake, DTT_MAILBOX, DTT_INBOX_INTERVAL_MS, DTT_REMINDER_INTERVAL_MS } from './intake-hourly.js';
@@ -291,7 +292,7 @@ const UPLOAD_DIR = path.join(PUBLIC_DIR, 'uploads');
 const LEGACY_PROCESSOR_DIR = path.join(__dirname, 'legacy_banco_talentos');
 const CURRICULUM_TEMPLATE_DIR = path.join(__dirname, 'assets', 'templates', 'dtt');
 const ALLOCATED_TEMPLATE_DIR = path.join(__dirname, 'assets', 'templates', 'allocateds');
-const APP_VERSION = '20261203-operational-batch-v2';
+const APP_VERSION = '20261209-fechamento-mensal';
 const ALCATEIA_EMAIL_DOMAIN = 'alcateiaconsulting.com.br';
 const PRODUCTION_RENDER_SERVICE = 'rpa-banco-talentos-5v5r';
 const PRODUCTION_RENDER_HOST = 'rpa-banco-talentos-5v5r.onrender.com';
@@ -5052,6 +5053,12 @@ async function handleApi(request, response) {
     }
     if (isConsultantUser(auth.user) && !consultantCanAccessApi(pathname, request.method)) {
       sendError(response, 403, 'Perfil consultor tem acesso apenas ao Status Report e aos próprios apontamentos de Billing.');
+      return;
+    }
+
+    if (pathname === '/api/allocated-monthly' || pathname.startsWith('/api/allocated-monthly/')) {
+      if (requireAdmin(response, auth.user)) return;
+      await handleAllocatedMonthly(request, response, route, auth.user, { sendJson, readJsonBody, readRequestBodyBuffer });
       return;
     }
 

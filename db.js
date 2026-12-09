@@ -295,6 +295,17 @@ async function getMongoAppClient(config = readMongoAppConfig()) {
   return mongoAppClient;
 }
 
+export async function openMongoAppStorage() {
+  const config = readMongoAppConfig();
+  if (!isMongoAppDatabaseConfigured()) {
+    if (config.required) throw new Error('O armazenamento operacional do MongoDB não está disponível.');
+    return null;
+  }
+  const client = await getMongoAppClient(config);
+  const db = client.db(config.dbName);
+  return { collection: (name) => db.collection(mongoAppCollectionName(name, config)) };
+}
+
 function stripMongoInternalFields(doc = {}) {
   const { _id, ...cleanDoc } = doc;
   return cleanDoc;

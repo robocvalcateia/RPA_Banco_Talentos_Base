@@ -12139,6 +12139,7 @@ function bindAllocatedFilters() {
   });
 
   $('#allocatedCsvButton')?.addEventListener('click', exportAllocatedCsv);
+  window.bindAllocatedMonthly?.({ api, apiDownload, openSurfaceDialog, closeSurfaceDialog });
   $('#allocatedDocumentsButton')?.addEventListener('click', (event) => {
     exportAllocatedDocuments(event.currentTarget);
   });
