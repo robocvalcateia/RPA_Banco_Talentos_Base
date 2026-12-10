@@ -36,6 +36,19 @@ class EmailProcessingJournal:
         keys = [attachment_key(self.mailbox + ":" + email_id) for email_id in email_ids]
         return {row["emailId"] for row in self.collection.find({"_id": {"$in": keys}}, {"emailId": 1})}
 
+    def deferred_messages(self, email_ids):
+        now = datetime.now(timezone.utc)
+        keys = [attachment_key(self.mailbox + ":" + email_id) for email_id in email_ids]
+        query = {
+            "_id": {"$in": keys},
+            "$or": [
+                {"leaseUntil": {"$gt": now}},
+                {"status": "repetir", "retryAt": {"$gt": now}},
+                {"status": "revisao", "error": "pasta_outlook_nao_confirmada"},
+            ],
+        }
+        return {row["emailId"] for row in self.collection.find(query, {"emailId": 1})}
+
     def claim(self, message):
         now = datetime.now(timezone.utc)
         email_id = message["id"]

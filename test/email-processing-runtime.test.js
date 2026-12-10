@@ -1,9 +1,84 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  createEmailProcessingRuntimeStore,
   createEmailProcessingScheduler,
   summarizeEmailProcessingCycle
 } from '../email-processing-runtime.js';
+
+test('manual request is durable, shares the lease, retains the window and accumulates successful batches', async () => {
+  const anchor = new Date('2026-12-10T10:00:00Z');
+  const start = new Date('2026-12-10T12:00:00Z');
+  const row = {
+    id: 'inbox', status: 'success', enabled: true, lastSuccessAt: anchor,
+    nextRunAt: new Date('2026-12-10T16:00:00Z')
+  };
+  const runs = [];
+  function update({ $set = {}, $unset = {} }) {
+    for (const [key, value] of Object.entries($set)) {
+      if (key.startsWith('manual.')) row.manual[key.slice(7)] = value;
+      else row[key] = value;
+    }
+    for (const key of Object.keys($unset)) delete row[key];
+  }
+  const collection = {
+    createIndex: async () => {},
+    findOne: async () => structuredClone(row),
+    updateOne: async (_, values) => { update(values); },
+    async findOneAndUpdate(query, values) {
+      if (query['manual.status']?.$nin?.includes(row.manual?.status)) return null;
+      if (query.$and) {
+        const date = query.$and[0].$or[1].nextRunAt.$lte;
+        const manualDue = query.$and[0].$or[2]?.['manual.status'] === row.manual?.status;
+        if ((row.nextRunAt > date && !manualDue) || row.leaseExpiresAt > date) return null;
+      }
+      update(values);
+      return structuredClone(row);
+    }
+  };
+  const store = createEmailProcessingRuntimeStore({
+    env: { MONGODB_URL: 'mongodb://fixture.test' },
+    clientFactory: () => ({
+      async connect() { return this; },
+      db: () => ({ collection: (name) => name === 'emailProcessingRuntime' ? collection : {
+        createIndex: async () => {}, updateMany: async () => {}, updateOne: async () => {},
+        insertOne: async (run) => runs.push(run)
+      } })
+    })
+  });
+  const [first, duplicate] = await Promise.all([store.requestManual(start), store.requestManual(start)]);
+  assert.equal(first.id, duplicate.id);
+  assert.equal((await store.manualStatus()).manual.status, 'queued');
+  const claim = await store.claim({ now: start, leaseMs: 60_000 });
+  assert.equal(claim.lastSuccessAt, anchor.toISOString());
+  assert.equal(runs[0].trigger, 'manual');
+  assert.equal(runs[0].manualId, first.id);
+  assert.equal(await store.claim({ now: start, leaseMs: 60_000 }), null);
+  const since = '2026-12-10T08:00:00.000Z';
+  await store.markJob(claim, 'job-1', start, { receivedSinceAt: since });
+  assert.equal((await store.manualStatus()).manual.status, 'running');
+  const firstFinished = new Date(+start + 3000);
+  await store.finish(claim, {
+    status: 'success', result: { success: true, stats: { emails_processados: 5 } },
+    catchUp: true, successDelayMs: 2000, finishedAt: firstFinished
+  });
+  assert.deepEqual(row.lastSuccessAt, anchor);
+  assert.equal(row.manual.status, 'waiting');
+  assert.equal(row.manual.batches, 1);
+  assert.equal(await store.claim({ now: new Date(+firstFinished + 1500) }), null);
+  const lastClaim = await store.claim({ now: new Date(+firstFinished + 2100), leaseMs: 60_000 });
+  assert.equal(lastClaim.resumeReceivedSinceAt, since);
+  await store.finish(lastClaim, {
+    status: 'success', result: { success: true, total_candidatos: 55, stats: { emails_processados: 2, novos_candidatos: 1 } },
+    finishedAt: new Date(+start + 8000), intervalMs: 6 * 60 * 60 * 1000
+  });
+  assert.equal(row.manual.status, 'success');
+  assert.equal(row.manual.batches, 2);
+  assert.equal(row.manual.stats.emails_processados, 7);
+  assert.equal(row.manual.stats.novos_candidatos, 1);
+  assert.equal(row.manual.totalCandidates, 55);
+  assert.equal(+row.lastSuccessAt, +start + 8000);
+});
 
 function createFakeStore() {
   const state = {

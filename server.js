@@ -1,4 +1,4 @@
-import { writeEmailLog, readEmailLogs, lifecycleLog, legacyEmailLogs, queryEmailLogs, receivedMessageLog } from './email-logs.js';
+import { writeEmailLog, readEmailLogs, readCandidateFitLogs, lifecycleLog, legacyEmailLogs, queryEmailLogs, receivedMessageLog } from './email-logs.js';
 import http from 'node:http';
 import { handleAllocatedMonthly } from './allocated-monthly.js';
 import { createIntakeStore, matchIntakeCandidates } from './opportunity-intake.js';
@@ -292,7 +292,7 @@ const UPLOAD_DIR = path.join(PUBLIC_DIR, 'uploads');
 const LEGACY_PROCESSOR_DIR = path.join(__dirname, 'legacy_banco_talentos');
 const CURRICULUM_TEMPLATE_DIR = path.join(__dirname, 'assets', 'templates', 'dtt');
 const ALLOCATED_TEMPLATE_DIR = path.join(__dirname, 'assets', 'templates', 'allocateds');
-const APP_VERSION = '20261209-fechamento-mensal';
+const APP_VERSION = '20261210-cv-lotes-talentos';
 const ALCATEIA_EMAIL_DOMAIN = 'alcateiaconsulting.com.br';
 const PRODUCTION_RENDER_SERVICE = 'rpa-banco-talentos-5v5r';
 const PRODUCTION_RENDER_HOST = 'rpa-banco-talentos-5v5r.onrender.com';
@@ -428,6 +428,8 @@ const emailProcessing = {
   logs: ''
 };
 let emailProcessingRuntimeStore = null;
+let emailProcessingScheduler = null;
+let candidateFitAlertWork = Promise.resolve();
 const candidateFitReconciliation = {
   running: false,
   jobId: '',
@@ -522,18 +524,27 @@ function curriculumLookupKeys(curriculum = {}) {
   ].map(value => String(value || '').trim()).filter(Boolean);
 }
 
-async function triggerNewCurriculumFitAlerts(curriculumIds = [], curriculumPool = null) {
+function triggerNewCurriculumFitAlerts(curriculumIds = [], curriculumPool = null) {
+  const next = candidateFitAlertWork.then(() => processNewCurriculumFitAlerts(curriculumIds, curriculumPool));
+  candidateFitAlertWork = next.catch(() => {});
+  return next;
+}
+
+async function processNewCurriculumFitAlerts(curriculumIds, curriculumPool) {
   const uniqueIds = [...new Set(curriculumIds.map(value => String(value || '').trim()).filter(Boolean))];
-  const pool = Array.isArray(curriculumPool)
-    ? curriculumPool
-    : (await getCurriculumsFromMongo({ all: true })).curriculums || [];
+  if (!uniqueIds.length) return [];
+  const smtp = getSmtpConfigFromEnv();
+  if (!smtp.host || !smtp.user || !smtp.password || !smtp.from) {
+    return uniqueIds.map(identifier => ({ identifier, status: 'smtp_not_configured', sent: false, matches: [] }));
+  }
   const curriculumByIdentifier = new Map();
-  for (const curriculum of pool) {
+  for (const curriculum of curriculumPool || []) {
     for (const key of curriculumLookupKeys(curriculum)) curriculumByIdentifier.set(key, curriculum);
   }
-  const db = await readDatabase();
-  const smtp = getSmtpConfigFromEnv();
-  const emailLogs = await readEmailLogs();
+  const [{ opportunities }, emailLogs] = await Promise.all([
+    readDatabaseCollections(['opportunities']),
+    readCandidateFitLogs()
+  ]);
   const results = [];
   for (const identifier of uniqueIds) {
     const curriculum = curriculumByIdentifier.get(identifier) || await getCurriculumFromMongo(identifier).catch(() => null);
@@ -541,13 +552,9 @@ async function triggerNewCurriculumFitAlerts(curriculumIds = [], curriculumPool 
       results.push({ identifier, status: 'not_found', sent: false, matches: [] });
       continue;
     }
-    if (!smtp.host || !smtp.user || !smtp.password || !smtp.from) {
-      results.push({ identifier, status: 'smtp_not_configured', sent: false, matches: [] });
-      continue;
-    }
     const result = await notifyNewCurriculumFits({
       curriculum,
-      opportunities: db.opportunities || [],
+      opportunities,
       baseUrl: getPublicBaseUrl(),
       readLogs: async () => emailLogs,
       writeLog: async entry => {
@@ -2452,7 +2459,11 @@ async function buildWorkspaceBootstrap(view, scope, auth) {
   const useMongoTalents = isMongoTalentosConfigured();
   const collections = [...scope.collections];
   if (!useMongoTalents && (scope.catalog || scope.talent)) collections.push('curriculums');
-  const db = collections.length ? await readDatabaseCollections(collections) : auth.db;
+  const [db, talentStats, curriculumTemplates] = await Promise.all([
+    collections.length ? readDatabaseCollections(collections) : auth.db,
+    scope.talent && useMongoTalents ? getMongoTalentStats({ totalOnly: true }) : null,
+    scope.talent ? listCurriculumTemplates().catch(() => []) : null
+  ]);
 
   if (scope.catalog) {
     db.curriculums = useMongoTalents ? await getCurriculumCatalogFromMongo() : db.curriculums.map(curriculumCatalogEntry);
@@ -2485,13 +2496,10 @@ async function buildWorkspaceBootstrap(view, scope, auth) {
 
   if (scope.catalog) payload.curriculums = db.curriculums;
   if (scope.talent) {
-    payload.curriculumTemplates = await listCurriculumTemplates().catch(() => []);
+    payload.curriculumTemplates = curriculumTemplates;
     payload.talentSource = useMongoTalents ? 'mongodb' : 'local_json';
-    payload.talentStats = useMongoTalents
-      ? await getMongoTalentStats()
-      : { total_candidatos: db.curriculums.length };
+    payload.talentStats = talentStats || { total_candidatos: db.curriculums.length };
     payload.talentError = '';
-    payload.emailProcessing = { ...emailProcessing };
   }
   if (view === 'dashboard') payload.indicators = calculateIndicators({ ...db, allocateds });
 
@@ -3577,13 +3585,12 @@ function startLegacyEmailProcessing(options = {}) {
           ? emailProcessing.resultado.sync.insertedIdentifiers
           : [])
       ];
-      if (result.success && fitAlertIdentifiers.length) {
-        try {
-          const fitAlerts = await triggerNewCurriculumFitAlerts(fitAlertIdentifiers);
-          emailProcessing.resultado = { ...emailProcessing.resultado, fitAlerts };
-        } catch (error) {
-          emailProcessing.resultado = { ...emailProcessing.resultado, fit_alert_error: String(error?.message || error) };
-        }
+      if (fitAlertIdentifiers.length) {
+        setImmediate(() => {
+          triggerNewCurriculumFitAlerts(fitAlertIdentifiers).catch((error) => {
+            console.error('[candidate-fit] Falha ao processar alertas do lote:', error.message);
+          });
+        });
       }
 
       if (emailProcessing.status !== 'erro') {
@@ -3632,7 +3639,7 @@ function startScheduledInboxEmailProcessingJob() {
 
   emailProcessingRuntimeStore = createEmailProcessingRuntimeStore();
   const maxMessages = Number(process.env.EMAIL_INBOX_MAX_MESSAGES || 5) || 5;
-  const scheduler = createEmailProcessingScheduler({
+  const scheduler = emailProcessingScheduler = createEmailProcessingScheduler({
     store: emailProcessingRuntimeStore,
     intervalMs: EMAIL_INBOX_PROCESSING_INTERVAL_MS,
     pollMs: EMAIL_INBOX_PROCESSING_POLL_MS,
@@ -3662,11 +3669,11 @@ function startScheduledInboxEmailProcessingJob() {
     onSuccess: async ({ receivedSinceAt, catchUp }) => {
       const since = receivedSinceAt
         || new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-      const jobId = startCandidateFitReconciliation(since);
-      if (jobId) {
-        console.log(`[email-scheduler] Reconciliacao de aderencia iniciada: job=${jobId}, desde=${since}.`);
-      }
       if (!catchUp) {
+        const jobId = startCandidateFitReconciliation(since);
+        if (jobId) {
+          console.log(`[email-scheduler] Reconciliacao de aderencia iniciada: job=${jobId}, desde=${since}.`);
+        }
         const runs = await emailProcessingRuntimeStore.recentRuns(100);
         const summary = summarizeEmailProcessingCycle(runs, since);
         const notification = await notifyScheduledEmailProcessingSummary(summary);
@@ -5721,6 +5728,14 @@ async function handleApi(request, response) {
       return;
     }
 
+    if (request.method === 'GET' && pathname === '/api/curriculums/selection/opportunities') {
+      const { opportunities } = await readDatabaseCollections(['opportunities']);
+      const options = opportunities.filter((item) => item.status === 'Open')
+        .map(({ id, opportunity, opportunityCode, status }) => ({ id, opportunity, opportunityCode, status }));
+      sendJson(response, 200, { opportunities: options });
+      return;
+    }
+
     if (request.method === 'GET' && pathname === '/api/curriculums') {
       const name = String(route.searchParams.get('name') || '').trim();
       const skills = String(route.searchParams.get('skills') || '').trim();
@@ -5994,7 +6009,24 @@ async function handleApi(request, response) {
     }
 
     if (request.method === 'POST' && pathname === '/api/processar-emails') {
-      const payload = await readJsonBody(request).catch(() => ({}));
+      const payload = await readJsonBody(request, 64 * 1024);
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+        sendError(response, 422, 'Informe os parâmetros da leitura de e-mails.');
+        return;
+      }
+      const standardInbox = !Object.keys(payload).length || payload.mode === 'inbox';
+      if (standardInbox && emailProcessingScheduler) {
+        const manual = await emailProcessingScheduler.requestManual();
+        if (!manual) {
+          sendError(response, 503, 'Não foi possível registrar a leitura da caixa de currículos.');
+          return;
+        }
+        sendJson(response, 202, {
+          success: true, manual, job_id: manual.id, status: 'processando', running: true,
+          message: 'Leitura registrada. Acompanhe o progresso por lote.'
+        });
+        return;
+      }
 
       if (emailProcessing.running && isTerminalEmailProcessingState()) {
         emailProcessing.running = false;
@@ -6019,7 +6051,11 @@ async function handleApi(request, response) {
         return;
       }
 
-      const jobId = startLegacyEmailProcessing(payload);
+      const jobId = startLegacyEmailProcessing(standardInbox ? {
+        folders: 'inbox',
+        maxMessages: Number(process.env.EMAIL_INBOX_MAX_MESSAGES || 5) || 5,
+        receivedSince: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
+      } : payload);
       sendJson(response, 202, {
         success: true,
         message: 'Processamento de e-mails iniciado em background.',
@@ -6030,10 +6066,35 @@ async function handleApi(request, response) {
       return;
     }
 
+    if (request.method === 'GET' && pathname === '/api/processamento-inbox-status') {
+      const persistent = emailProcessingRuntimeStore ? await emailProcessingRuntimeStore.manualStatus() : null;
+      sendJson(response, 200, {
+        manual: persistent?.manual || null,
+        lastFinishedAt: persistent?.lastFinishedAt || emailProcessing.finishedAt || '',
+        running: emailProcessing.running || persistent?.status === 'running',
+        startedAt: emailProcessing.startedAt || persistent?.lastStartedAt || ''
+      });
+      return;
+    }
+
     if (request.method === 'GET' && /^\/api\/processamento-status\/[^/]+$/.test(pathname)) {
       const jobId = pathname.split('/').at(-1);
 
       if (emailProcessing.jobId !== jobId) {
+        const manual = /^[a-f0-9-]{36}$/i.test(jobId)
+          ? (await emailProcessingRuntimeStore?.manualStatus())?.manual : null;
+        if (manual?.id === jobId) {
+          const running = ['queued', 'running', 'waiting'].includes(manual.status);
+          sendJson(response, 200, {
+            success: true, job_id: jobId, running,
+            status: running ? 'processando' : manual.status === 'success' ? 'finalizado' : 'erro',
+            started_at: manual.startedAt || manual.requestedAt,
+            finished_at: manual.finishedAt || '',
+            resultado: { stats: manual.stats, total_candidatos: manual.totalCandidates },
+            erro: manual.error || ''
+          });
+          return;
+        }
         sendError(response, 404, 'Processamento nao encontrado.');
         return;
       }

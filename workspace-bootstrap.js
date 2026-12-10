@@ -25,7 +25,7 @@ const viewCollections = {
   statusReportManagement: reports,
   cvFilters: [...pipeline, 'cvFilters'],
   selectedCandidates: [...pipeline, 'cvFilters'],
-  curriculums: [...pipeline, 'curriculumObservations'],
+  curriculums: ['curriculumObservations'],
   candidates: [...pipeline, 'cvFilters'],
   allocateds: [...pipeline, 'allocateds', 'candidatePool'],
   users: [],

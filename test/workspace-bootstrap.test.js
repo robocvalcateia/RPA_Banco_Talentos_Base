@@ -68,7 +68,7 @@ test('login, módulos e busca de currículos disponibilizam somente os dados da 
       experiencia_profissional: 'Implantação Datasul', skills: 'Datasul e Folha', texto_integral_original: originalText
     };
   });
-  const qa = await startIntakeQa({ data: {
+  const qa = await startIntakeQa({ intakeOnly: false, data: {
     curriculums,
     clients: [{ id: 'dtt', customerName: 'DTT', usesTimesheet: true }],
     opportunities: [{ id: 'opp-qa', name: 'Consultoria Datasul', clientId: 'dtt', status: 'Open' }],
@@ -103,6 +103,13 @@ test('login, módulos e busca de currículos disponibilizam somente os dados da 
   const talent = await qa.request('/api/bootstrap?view=curriculums', { token });
   assert.equal(talent.status, 200);
   assert.equal(talent.body.talentStats.total_candidatos, 55);
+  for (const key of ['opportunities', 'candidates', 'selectedCandidates', 'emailProcessing']) {
+    assert.equal(Object.hasOwn(talent.body, key), false, key);
+  }
+  const options = await qa.request('/api/curriculums/selection/opportunities', { token });
+  assert.equal(options.status, 200);
+  assert.deepEqual(options.body.opportunities.map(({ id, status }) => ({ id, status })), [{ id: 'opp-qa', status: 'Open' }]);
+  assert.equal(Object.hasOwn(options.body.opportunities[0], 'jobDescription'), false);
   assert.equal('curriculums' in talent.body, false);
 
   const firstPage = (await qa.request('/api/curriculums?skills=implantacao+datasul', { token })).body;

@@ -45,6 +45,14 @@ export async function readEmailLogs(file) {
   return [...rows.values()];
 }
 
+export async function readCandidateFitLogs() {
+  const target = await collection();
+  if (target) {
+    return target.find({ id: /^candidate-fit:/, status: 'sent' }, { projection: { _id: 0, id: 1, status: 1 } }).toArray();
+  }
+  return (await readEmailLogs()).filter((row) => row.id?.startsWith('candidate-fit:') && row.status === 'sent');
+}
+
 export function lifecycleLog(record, notification, opportunity = {}, from = '') {
   return { ...notification, id: `lifecycle:${record.id}:${notification.eventKey}`,
     candidateId: record.curriculumId || record.id, candidateName: record.name || '',

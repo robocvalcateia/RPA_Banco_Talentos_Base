@@ -261,11 +261,13 @@ class BancoTalentosOrchestrator:
             database = get_mongodb().get_db()
             journal = EmailProcessingJournal(database, reader.email, os.getenv("EMAIL_PROCESSING_RUN_ID"))
             originals = OriginalFileStore()
-            messages = list({message["id"]: message for message in reader.get_emails()}.values())
+            retry_pending = os.getenv("EMAIL_PROCESSING_RETRY_PENDING", "false").lower() == "true"
+            automatic_queue = retry_pending and not reader.subject_filter
+            incoming = reader.get_emails(known_messages=journal.deferred_messages) if automatic_queue else reader.get_emails()
+            messages = list({message["id"]: message for message in incoming}.values())
             self.stats["emails_processados"] = len(messages)
             inbox_ids = {message["id"] for message in messages}
-            retry_pending = os.getenv("EMAIL_PROCESSING_RETRY_PENDING", "false").lower() == "true"
-            pending = journal.pending(3) if retry_pending and not reader.subject_filter else []
+            pending = journal.pending(3) if automatic_queue else []
             reconcile_archive = os.getenv("EMAIL_PROCESSING_RECONCILE_ARCHIVE", "false").lower() == "true"
 
             with TemporaryDirectory(prefix="alcateia-cv-") as scratch:

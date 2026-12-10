@@ -200,6 +200,15 @@ class EmailPipelineTests(TestCase):
         journal.collection.find_one_and_update.side_effect = DuplicateKeyError("lease busy")
         self.assertIsNone(journal.claim(BASE))
 
+    def test_inbox_scan_defers_leases_retries_and_exhausted_folder_moves(self):
+        journal = EmailProcessingJournal(MagicMock(), "robot@example.test", "next")
+        journal.collection.find.return_value = [{"emailId": "cooldown"}, {"emailId": "leased"}]
+        self.assertEqual(journal.deferred_messages(["cooldown", "leased", "ready"]), {"cooldown", "leased"})
+        query = journal.collection.find.call_args.args[0]
+        self.assertEqual(len(query["_id"]["$in"]), 3)
+        self.assertEqual(query["$or"][1]["status"], "repetir")
+        self.assertEqual(query["$or"][2], {"status": "revisao", "error": "pasta_outlook_nao_confirmada"})
+
     def test_duplicate_and_older_attachment_preserve_the_current_profile(self):
         handler = DeduplicationHandler.__new__(DeduplicationHandler)
         handler.find_duplicate = MagicMock(return_value={

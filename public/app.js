@@ -208,6 +208,10 @@ const workspaceDataKeys = [
 ];
 let workspaceGeneration = 0;
 let curriculumDetailRequest = 0;
+let curriculumOpportunityRequest = 0;
+let inboxStatusGeneration = 0;
+let inboxPollTimer;
+let inboxSubmitting = false;
 
 function invalidateWorkspaceViews() {
   workspaceGeneration += 1;
@@ -217,6 +221,8 @@ function invalidateWorkspaceViews() {
 
 function clearWorkspaceData() {
   invalidateWorkspaceViews();
+  stopInboxStatusPolling();
+  inboxSubmitting = false;
   for (const key of workspaceDataKeys) state[key] = [];
   state.currentUser = null;
   state.indicators = null;
@@ -4311,14 +4317,37 @@ function renderEmailProcessingStatus() {
   }
 
   const processing = state.emailProcessing;
+  const manual = processing?.manual;
 
-  if (!processing || processing.status === 'idle') {
-    statusElement.textContent = 'Último processamento: -';
-    if (button) button.disabled = false;
+  if (manual) {
+    const labels = {
+      queued: 'Leitura agendada. Aguardando o processador.',
+      running: 'Processando lote ' + (manual.batches + 1) + '.',
+      waiting: 'Aguardando o próximo lote.',
+      success: 'Leitura concluída.',
+      timeout: 'O tempo limite do lote foi atingido.',
+      failed: 'O processamento foi interrompido.'
+    };
+    const stats = manual.stats || {};
+    statusElement.textContent = [
+      labels[manual.status] || 'Leitura de e-mails.',
+      manual.batches + ' lote(s) concluído(s)',
+      (stats.emails_processados || 0) + ' e-mail(s)',
+      (stats.novos_candidatos || 0) + ' novo(s) cadastro(s)',
+      (stats.emails_com_pendencia || 0) + ' pendência(s)',
+      manual.error || ''
+    ].filter(Boolean).join(' · ');
+    if (button) button.disabled = inboxSubmitting || isInboxRequestActive(manual);
     return;
   }
 
-  if (button) button.disabled = Boolean(processing.running);
+  if (!processing || processing.status === 'idle') {
+    statusElement.textContent = 'Último processamento: -';
+    if (button) button.disabled = inboxSubmitting;
+    return;
+  }
+
+  if (button) button.disabled = inboxSubmitting || Boolean(processing.running);
 
   if (processing.running) {
     const dataInicio = processing.startedAt || processing.started_at || '-';
@@ -4753,32 +4782,49 @@ function ensureCurriculumOpportunityModal() {
 }
 
 function closeCurriculumOpportunityModal() {
+  curriculumOpportunityRequest += 1;
   closeSurfaceDialog('#curriculumOpportunityModal');
 }
 
-function openCurriculumOpportunityModal() {
+async function openCurriculumOpportunityModal() {
   const current = selectedCurriculum();
   if (!current) {
     toast('Selecione um candidato antes de vincular a uma oportunidade.');
     return;
   }
 
-  const opportunities = openOpportunitiesForCurriculumSelection();
-  if (!opportunities.length) {
-    toast('Não há oportunidades em aberto para seleção.');
-    return;
-  }
-
   const modal = ensureCurriculumOpportunityModal();
   $('#curriculumOpportunitySummary', modal).textContent = current.nome || 'Candidato selecionado';
-  const select = $('#curriculumOpportunityForm select[name="opportunityId"]', modal);
-  select.innerHTML = [
-    '<option value="">Selecione</option>',
-    ...opportunities.map((opportunity) => `<option value="${escapeHtml(opportunity.id)}">${escapeHtml(opportunityLabel(opportunity))}</option>`)
-  ].join('');
-  $('#curriculumOpportunityForm textarea[name="observation"]', modal).value = '';
+  const form = $('#curriculumOpportunityForm', modal);
+  const select = $('select[name="opportunityId"]', form);
+  const submit = $('button[type="submit"]', form);
+  form.dataset.curriculumId = curriculumIdentifier(current);
+  select.innerHTML = '<option value="">Carregando oportunidades…</option>';
+  select.disabled = true;
+  submit.disabled = true;
+  $('textarea[name="observation"]', form).value = '';
   openSurfaceDialog(modal);
-  select.focus();
+  const requestId = ++curriculumOpportunityRequest;
+  try {
+    const { opportunities } = await api('/api/curriculums/selection/opportunities', { cache: 'no-store' });
+    if (requestId !== curriculumOpportunityRequest || modal.classList.contains('hidden')) return;
+    if (!opportunities.length) {
+      select.innerHTML = '<option value="">Nenhuma oportunidade em aberto</option>';
+      return;
+    }
+    select.innerHTML = [
+      '<option value="">Selecione</option>',
+      ...opportunities.sort(byOpportunityCode).map((opportunity) =>
+        `<option value="${escapeHtml(opportunity.id)}">${escapeHtml(opportunityLabel(opportunity))}</option>`)
+    ].join('');
+    select.disabled = false;
+    submit.disabled = false;
+    select.focus();
+  } catch (error) {
+    if (requestId !== curriculumOpportunityRequest || modal.classList.contains('hidden')) return;
+    select.innerHTML = '<option value="">Falha ao consultar as oportunidades</option>';
+    toast(error.message);
+  }
 }
 
 async function saveSelectedCurriculumCandidate(event) {
@@ -4790,10 +4836,15 @@ async function saveSelectedCurriculumCandidate(event) {
   }
 
   const form = event.currentTarget;
+  if (form.dataset.curriculumId !== curriculumIdentifier(current)) {
+    closeCurriculumOpportunityModal();
+    toast('Abra novamente a seleção de oportunidade para este candidato.');
+    return;
+  }
   const payload = formPayload(form);
   const opportunityId = String(payload.opportunityId || '').trim();
-  const opportunity = state.opportunities.find((item) => item.id === opportunityId);
-  if (!opportunity || !isDashboardOpenOpportunity(opportunity)) {
+  const opportunityName = $('select[name="opportunityId"]', form)?.selectedOptions[0]?.textContent || '';
+  if (!opportunityId) {
     toast('Selecione uma oportunidade em aberto.');
     return;
   }
@@ -4821,7 +4872,7 @@ async function saveSelectedCurriculumCandidate(event) {
           curriculumId: current.id_controle || current.id || current.mongoId || '',
           score: 100,
           origin: 'Banco de Talentos',
-          observation: payload.observation || `Selecionado no Banco de Talentos para ${opportunityLabel(opportunity)}`
+          observation: payload.observation || `Selecionado no Banco de Talentos para ${opportunityName}`
         }]
       })
     });
@@ -9716,13 +9767,17 @@ function showView(viewId, options = {}) {
   window.setTimeout(() => maximizeActiveViewPrimaryPanel(viewId), 0);
   window.scrollTo({ top: Number(options.restoreScrollY || 0), behavior: options.restoreScrollY ? 'auto' : 'smooth' });
 
-  if (loadedWorkspaceViews.has(viewId) || !session.token) return Promise.resolve(true);
+  if (loadedWorkspaceViews.has(viewId) || !session.token) {
+    if (viewId === 'curriculums') pollInboxProcessing();
+    return Promise.resolve(true);
+  }
   const view = document.getElementById(viewId);
   const token = session.token;
   view?.setAttribute('aria-busy', 'true');
   return loadWorkspaceView(viewId).then((loaded) => {
     if (loaded && state.activeView === viewId) {
       render();
+      if (viewId === 'curriculums') pollInboxProcessing();
       if (options.restoreScrollY) window.scrollTo({ top: options.restoreScrollY, behavior: 'auto' });
     }
     return session.token === token && loadedWorkspaceViews.has(viewId);
@@ -13615,6 +13670,48 @@ function bindCurriculumSearch() {
 }
 
 
+function isInboxRequestActive(manual) {
+  return ['queued', 'running', 'waiting'].includes(manual?.status);
+}
+
+function stopInboxStatusPolling() {
+  clearTimeout(inboxPollTimer);
+  inboxStatusGeneration += 1;
+}
+
+function pollInboxProcessing(delay = 0) {
+  stopInboxStatusPolling();
+  const token = session.token;
+  if (!token || state.activeView !== 'curriculums') return;
+  const generation = inboxStatusGeneration;
+  const isCurrent = () => token === session.token && state.activeView === 'curriculums' && generation === inboxStatusGeneration;
+  inboxPollTimer = window.setTimeout(async () => {
+    if (!isCurrent()) return;
+    try {
+      const response = await api('/api/processamento-inbox-status', { cache: 'no-store' });
+      if (!isCurrent()) return;
+      state.emailProcessing = {
+        ...response,
+        status: response.running ? 'processando' : response.lastFinishedAt ? 'finalizado' : 'idle',
+        finishedAt: response.lastFinishedAt
+      };
+      renderEmailProcessingStatus();
+      if (response.manual?.status === 'success' && response.manual.totalCandidates > 0) {
+        state.talentStats.total_candidatos = response.manual.totalCandidates;
+        if (!state.curriculumSearch.hasSearched) {
+          $('#curriculumSearchStatus').textContent = `${response.manual.totalCandidates} talento(s) disponível(is). Informe um filtro para pesquisar.`;
+        }
+      }
+      if (isInboxRequestActive(response.manual) || response.running) pollInboxProcessing(5000);
+    } catch {
+      if (isCurrent() && isInboxRequestActive(state.emailProcessing?.manual)) {
+        $('#emailProcessingStatus').textContent = 'Reconectando para consultar o progresso da leitura…';
+        pollInboxProcessing(5000);
+      }
+    }
+  }, delay);
+}
+
 function pollEmailProcessing(jobId) {
   if (!jobId) return;
 
@@ -13661,22 +13758,35 @@ function formatDateTimeBR(date = new Date()) {
 function bindEmailProcessing() {
   $('#processEmailsButton')?.addEventListener('click', async () => {
     const button = $('#processEmailsButton');
+    if (inboxSubmitting) return;
+    const token = session.token;
+    inboxSubmitting = true;
+    stopInboxStatusPolling();
     try {
       if (button) button.disabled = true;
-      const response = await api('/api/processar-emails', { method: 'POST', body: JSON.stringify({}) });
+      const response = await api('/api/processar-emails', { method: 'POST', body: JSON.stringify({ mode: 'inbox' }) });
+      if (session.token !== token) return;
       state.emailProcessing = {
+        manual: response.manual,
         running: true,
         status: response.status,
         startedAt: formatDateTimeBR(),
         resultado: null,
         erro: ''
       };
-      renderCurriculums();
       toast(response.message || 'Processamento iniciado.');
-      pollEmailProcessing(response.job_id);
+      if (response.manual) pollInboxProcessing();
+      else pollEmailProcessing(response.job_id);
     } catch (error) {
-      if (button) button.disabled = false;
-      toast(error.message || 'Não foi possível iniciar a leitura de e-mails.');
+      if (session.token === token) {
+        toast(error.message || 'Não foi possível iniciar a leitura de e-mails.');
+        pollInboxProcessing();
+      }
+    } finally {
+      if (session.token === token) {
+        inboxSubmitting = false;
+        renderEmailProcessingStatus();
+      }
     }
   });
 }

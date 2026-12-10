@@ -342,8 +342,9 @@ export async function searchCurriculumsFromMongo(filters) {
   }
 }
 
-export async function getMongoTalentStats() {
+export async function getMongoTalentStats({ totalOnly = false } = {}) {
   const collection = await getMongoTalentosCollection();
+  if (totalOnly) return { total_candidatos: await collection.countDocuments({}, { hint: '_id_' }) };
   const [total, email, whatsapp, comEmail, comTelefone] = await Promise.all([
     collection.countDocuments({}),
     collection.countDocuments({ fonte: 'email' }),

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { MongoClient } from 'mongodb';
 
 const RUNTIME_ID = 'inbox';
+const ACTIVE_MANUAL_STATUSES = ['queued', 'running', 'waiting'];
 const EMAIL_PROCESSING_STAT_FIELDS = Object.freeze([
   'emails_processados',
   'arquivos_baixados',
@@ -30,6 +31,22 @@ function conciseResult(result = {}) {
     message: String(result?.message || '').slice(0, 1000),
     totalCandidates: Number(result?.total_candidatos || 0),
     stats: Object.fromEntries(EMAIL_PROCESSING_STAT_FIELDS.map((field) => [field, Number(stats[field] || 0)]))
+  };
+}
+
+function manualCompletion(manual, status, catchUp, result, finishedAt, error) {
+  if (!manual) return {};
+  const previousStats = manual.stats || {};
+  const stats = Object.fromEntries(EMAIL_PROCESSING_STAT_FIELDS.map((field) => [
+    field, Number(previousStats[field] || 0) + result.stats[field]
+  ]));
+  return {
+    manual: {
+      ...manual, status: catchUp ? 'waiting' : status,
+      batches: Number(manual.batches || 0) + Number(status === 'success'),
+      stats, totalCandidates: result.totalCandidates || manual.totalCandidates || 0,
+      updatedAt: finishedAt, finishedAt: catchUp ? null : finishedAt, error
+    }
   };
 }
 
@@ -107,6 +124,31 @@ export function createEmailProcessingRuntimeStore({
   }
 
   return {
+    async requestManual(now = new Date()) {
+      const at = asDate(now);
+      await seedRuntime(at);
+      const { runtime } = await connect();
+      const manual = { id: randomUUID(), status: 'queued', requestedAt: at, updatedAt: at, batches: 0, stats: {} };
+      const row = await runtime.findOneAndUpdate(
+        { id: RUNTIME_ID, enabled: { $ne: false }, 'manual.status': { $nin: ACTIVE_MANUAL_STATUSES } },
+        { $set: { manual, updatedAt: at } },
+        { returnDocument: 'after', projection: { _id: 0, manual: 1 } }
+      );
+      if (row) return row.manual;
+      const current = await runtime.findOne({ id: RUNTIME_ID }, { projection: { enabled: 1, manual: 1 } });
+      if (current?.enabled === false) {
+        throw Object.assign(new Error('A leitura da caixa de currículos está desativada.'), { statusCode: 409 });
+      }
+      return current?.manual || null;
+    },
+
+    async manualStatus() {
+      const { runtime } = await connect();
+      return runtime.findOne({ id: RUNTIME_ID }, {
+        projection: { _id: 0, manual: 1, status: 1, lastStartedAt: 1, lastFinishedAt: 1 }
+      });
+    },
+
     async claim({ now = new Date(), intervalMs, leaseMs, trigger = 'schedule' } = {}) {
       const startedAt = asDate(now);
       await seedRuntime(startedAt);
@@ -119,7 +161,7 @@ export function createEmailProcessingRuntimeStore({
           id: RUNTIME_ID,
           enabled: { $ne: false },
           $and: [
-            { $or: [{ nextRunAt: { $exists: false } }, { nextRunAt: { $lte: startedAt } }] },
+            { $or: [{ nextRunAt: { $exists: false } }, { nextRunAt: { $lte: startedAt } }, { 'manual.status': 'queued' }] },
             { $or: [{ leaseExpiresAt: { $exists: false } }, { leaseExpiresAt: null }, { leaseExpiresAt: { $lte: startedAt } }] }
           ]
         },
@@ -139,6 +181,8 @@ export function createEmailProcessingRuntimeStore({
         { returnDocument: 'after' }
       );
       if (!claimed) return null;
+      const manual = ACTIVE_MANUAL_STATUSES.includes(claimed.manual?.status) ? claimed.manual : null;
+      if (manual) manual.startedAt ||= startedAt;
 
       await runs.updateMany(
         { status: 'running', leaseExpiresAt: { $lte: startedAt } },
@@ -154,7 +198,8 @@ export function createEmailProcessingRuntimeStore({
         runId,
         runtimeId: RUNTIME_ID,
         owner,
-        trigger,
+        trigger: manual ? 'manual' : trigger,
+        ...(manual ? { manualId: manual.id } : {}),
         status: 'running',
         startedAt,
         lastHeartbeatAt: startedAt,
@@ -164,7 +209,8 @@ export function createEmailProcessingRuntimeStore({
       return {
         runId,
         owner,
-        trigger,
+        trigger: manual ? 'manual' : trigger,
+        manual,
         startedAt: startedAt.toISOString(),
         lastSuccessAt: claimed.lastSuccessAt
           ? asDate(claimed.lastSuccessAt, startedAt).toISOString()
@@ -190,6 +236,11 @@ export function createEmailProcessingRuntimeStore({
             $set: {
               jobId: String(jobId || ''),
               ...(receivedSinceAt ? { receivedSinceAt } : {}),
+              ...(claim.manual ? {
+                'manual.status': 'running',
+                'manual.startedAt': claim.manual.startedAt,
+                'manual.updatedAt': at
+              } : {}),
               lastHeartbeatAt: at,
               updatedAt: at
             }
@@ -303,6 +354,7 @@ export function createEmailProcessingRuntimeStore({
               lastFinishedAt: finishedAt,
               lastError: String(reason || '').slice(0, 2000),
               nextRunAt,
+              ...(claim.manual ? { 'manual.status': 'waiting', 'manual.updatedAt': finishedAt } : {}),
               updatedAt: finishedAt
             },
             $unset: { leaseOwner: '', leaseExpiresAt: '', jobId: '' }
@@ -335,8 +387,9 @@ export function createEmailProcessingRuntimeStore({
       if (!claim?.owner || !claim?.runId) return;
       const completedAt = asDate(finishedAt);
       const normalizedStatus = status === 'success' ? 'success' : (status === 'timeout' ? 'timeout' : 'failed');
+      const continuing = normalizedStatus === 'success' && catchUp;
       const delayMs = normalizedStatus === 'success'
-        ? Math.max(60000, Number(successDelayMs || intervalMs || 0))
+        ? Math.max(claim.manual && continuing ? 1000 : 60000, Number(successDelayMs || intervalMs || 0))
         : Math.max(60000, Number(failureRetryMs || 0));
       const nextRunAt = new Date(completedAt.getTime() + delayMs);
       const resultSummary = conciseResult(result);
@@ -355,8 +408,9 @@ export function createEmailProcessingRuntimeStore({
               lastResult: resultSummary,
               lastError: errorText,
               nextRunAt,
-              catchUpPending: normalizedStatus === 'success' && catchUp,
+              catchUpPending: continuing,
               ...successFields,
+              ...manualCompletion(claim.manual, normalizedStatus, continuing, resultSummary, completedAt, errorText),
               updatedAt: completedAt
             },
             $unset: { leaseOwner: '', leaseExpiresAt: '', jobId: '' }
@@ -424,6 +478,7 @@ export function createEmailProcessingScheduler({
   failureRetryMs = 15 * 60 * 1000,
   busyRetryMs = 5 * 60 * 1000,
   catchUpMs = 2 * 60 * 1000,
+  manualCatchUpMs = 2000,
   batchSize = 0,
   heartbeatMs = 30 * 1000,
   orphanStaleMs = 3 * 60 * 1000,
@@ -435,6 +490,7 @@ export function createEmailProcessingScheduler({
   if (typeof startProcessing !== 'function') throw new Error('Processador de e-mails nao informado.');
   let checking = false;
   let timer;
+  let manualTimer;
   let lastInfrastructureAlertAt = 0;
   const heartbeatTimers = new Map();
 
@@ -471,16 +527,23 @@ export function createEmailProcessingScheduler({
     const catchUp = status === 'success'
       && Number(batchSize || 0) > 0
       && emailsProcessed >= Number(batchSize);
+    const continuationDelay = claim.manual ? Math.max(1000, Number(manualCatchUpMs)) : catchUpMs;
     await store.finish(claim, {
       status,
       result: outcome.result,
       error: outcome.error,
       intervalMs,
       failureRetryMs,
-      successDelayMs: catchUp ? catchUpMs : intervalMs,
+      successDelayMs: catchUp ? continuationDelay : intervalMs,
       catchUp,
       finishedAt: outcome.finishedAt || new Date()
     });
+    if (claim.manual && catchUp) {
+      wakeForManual(continuationDelay);
+    } else if (typeof store.manualStatus === 'function') {
+      const row = await store.manualStatus().catch(() => null);
+      if (row?.manual?.status === 'queued') wakeForManual();
+    }
     if (status === 'success') {
       try {
         await onSuccess({
@@ -504,6 +567,17 @@ export function createEmailProcessingScheduler({
         logger.error('[email-scheduler] Falha ao enviar alerta operacional:', error.message);
       }
     }
+  }
+
+  function wakeForManual(delay = 0) {
+    if (manualTimer) clearTimeout(manualTimer);
+    manualTimer = setTimeout(() => {
+      manualTimer = undefined;
+      void tick('manual').then((result) => {
+        if (result.reason === 'local_check_running') wakeForManual(500);
+      });
+    }, delay);
+    manualTimer.unref?.();
   }
 
   async function tick(trigger = 'schedule') {
@@ -590,6 +664,11 @@ export function createEmailProcessingScheduler({
 
   return {
     tick,
+    async requestManual() {
+      const manual = await store.requestManual();
+      if (manual?.status === 'queued') wakeForManual();
+      return manual;
+    },
     start() {
       tick('startup').catch((error) => logger.error('[email-scheduler] Falha no ciclo inicial:', error.message));
       timer = setInterval(() => {
@@ -598,7 +677,9 @@ export function createEmailProcessingScheduler({
       timer.unref?.();
       return () => {
         if (timer) clearInterval(timer);
+        if (manualTimer) clearTimeout(manualTimer);
         timer = undefined;
+        manualTimer = undefined;
         for (const runId of heartbeatTimers.keys()) stopHeartbeat(runId);
       };
     }
