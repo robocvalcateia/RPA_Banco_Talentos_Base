@@ -1,3 +1,4 @@
+import { startUnoBillingScheduler, runUnoBilling, unoBillingStatus } from './uno-billing-daily.js';
 import { writeEmailLog, readEmailLogs, lifecycleLog, legacyEmailLogs, queryEmailLogs, receivedMessageLog } from './email-logs.js';
 import http from 'node:http';
 import { handleAllocatedMonthly } from './allocated-monthly.js';
@@ -5164,6 +5165,18 @@ async function handleApi(request, response) {
       return;
     }
 
+    if (pathname === '/api/admin/uno-billing' && request.method === 'GET') {
+      if (requireAdmin(response, auth.user)) return;
+      sendJson(response, 200, await unoBillingStatus());
+      return;
+    }
+    if (pathname === '/api/admin/uno-billing/run' && request.method === 'POST') {
+      if (requireAdmin(response, auth.user)) return;
+      const payload = await readJsonBody(request);
+      sendJson(response, 200, await runUnoBilling({ manual: true, test: payload.test === true, dryRun: payload.dryRun === true }));
+      return;
+    }
+
     if (pathname === '/api/admin/email-logs' && ['GET', 'POST'].includes(request.method)) {
       if (String(auth.user.role || '').toLowerCase() !== 'admin') {
         sendError(response, 403, 'Apenas administradores podem consultar o histórico de e-mails.');
@@ -9072,6 +9085,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     startFormRequestReminderJob();
     startStatusReportReminderJob();
     startScheduledInboxEmailProcessingJob();
+    startUnoBillingScheduler();
     if(productionIntake){
       const tick=()=>runDttHourlyIfEnabled().catch(error=>console.error('Rotina DTT:',error.message));
       // Check due time each minute; inbox reads run every 15 minutes and pending reminders every 6 hours.
