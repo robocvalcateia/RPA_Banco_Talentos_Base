@@ -70,10 +70,94 @@ export function buildMail(summary, report, recipients, test = false) {
   ];
   return {subject,body:{contentType:'HTML',content:html},toRecipients:recipients.map(r=>({emailAddress:{address:r.email,name:r.name}})),attachments:files.map(f=>({'@odata.type':'#microsoft.graph.fileAttachment',name:f.name,contentType:'text/csv',contentBytes:Buffer.from(f.text).toString('base64')}))};
 }
+const collectionReasons = {
+  session_unavailable: 'O Uno informou sessão expirada ou login utilizado em outra estação',
+  access_denied: 'O Uno recusou o acesso',
+  login_unconfirmed: 'O Uno não confirmou o login na página de seleção de empresas',
+  company_unavailable: 'A empresa esperada não foi localizada na seleção do Uno',
+  company_unconfirmed: 'O Uno não confirmou a seleção da empresa',
+  report_unavailable: 'O relatório fiscal VDW0004 não abriu',
+  csv_unavailable: 'O Uno não apresentou um único arquivo CSV para exportação',
+  invalid_csv_header: 'O cabeçalho da exportação fiscal difere do formato esperado',
+  incomplete_invoice: 'A exportação contém um registro fiscal incompleto',
+  unexpected_invoice_status: 'A exportação contém nota cancelada ou situação fiscal não reconhecida',
+  invoice_outside_period: 'A exportação contém nota fora do período solicitado',
+  invalid_amount: 'Foi encontrado valor fiscal em formato inválido',
+  duplicate_invoice: 'Foi encontrada nota fiscal duplicada para a mesma empresa e série',
+  reconciliation_mismatch: 'A listagem fiscal e o CSV exportado divergem',
+  empty_report: 'A coleta retornou as duas empresas sem notas fiscais',
+  unexpected_destination: 'O Uno apresentou um destino inesperado para a exportação',
+  http_error: 'O Uno devolveu uma resposta HTTP de erro',
+  connection_error: 'Falha de conexão com o Uno',
+  request_timeout: 'O Uno excedeu o prazo de resposta para a etapa',
+  unexpected_format: 'A etapa apresentou dados em formato inesperado',
+  unexpected_error: 'Falha interna no coletor do Uno',
+  process_timeout: 'O coletor do Uno excedeu o prazo máximo da execução',
+  response_too_large: 'A resposta do coletor excedeu o tamanho máximo',
+  python_unavailable: 'O servidor não conseguiu iniciar o Python do coletor',
+  invalid_output: 'O coletor não retornou um relatório válido',
+  collector_failed: 'O coletor encerrou sem informar a etapa da falha'
+};
+const collectionStages = {
+  setup: 'preparação do período', open_login: 'abertura do Uno', login: 'autenticação',
+  companies: 'consulta de empresas', company: 'seleção da empresa', menu: 'menu fiscal',
+  filters: 'abertura do relatório', listing: 'consulta de notas fiscais', export: 'geração do CSV',
+  download: 'leitura do CSV', parse: 'validação do CSV', reconcile: 'conferência entre lista e CSV'
+};
+const invoiceCountFields = ['listCount', 'exportCount', 'absentFromExport', 'absentFromList', 'differentDateOrAmount'];
+
+export function collectionFailure(error) {
+  const prefix = 'UNO_COLETA_FALHOU: ';
+  const line = String(error?.stderr || '').split(/\r?\n/).find((value) => value.startsWith(prefix));
+  let detail = {};
+  if (line) {
+    try { detail = JSON.parse(line.slice(prefix.length)) || {}; } catch { /* Older or malformed collector output. */ }
+  }
+  let code = typeof detail.code === 'string' && Object.hasOwn(collectionReasons, detail.code)
+    ? detail.code : 'collector_failed';
+  if (error?.code === 'ENOENT') code = 'python_unavailable';
+  else if (error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') code = 'response_too_large';
+  else if (error?.killed || error?.code === 'ETIMEDOUT') code = 'process_timeout';
+  const diagnostic = { code };
+  const parts = [collectionReasons[code]];
+  if (typeof detail.stage === 'string' && Object.hasOwn(collectionStages, detail.stage)) {
+    diagnostic.stage = detail.stage;
+    parts.push('Etapa de ' + collectionStages[detail.stage]);
+  }
+  if (detail.company === '1' || detail.company === '4') {
+    diagnostic.company = detail.company;
+    parts.push(detail.company === '1' ? 'Alcateia Matriz' : 'Alcateia Filial Alphaville');
+  }
+  if (code === 'http_error' && Number.isInteger(detail.httpStatus) && detail.httpStatus >= 400 && detail.httpStatus <= 599) {
+    diagnostic.httpStatus = detail.httpStatus;
+    parts.push('HTTP ' + detail.httpStatus);
+  }
+  if (code === 'reconciliation_mismatch') {
+    for (const field of invoiceCountFields) {
+      if (Number.isSafeInteger(detail[field]) && detail[field] >= 0) diagnostic[field] = detail[field];
+    }
+    if (diagnostic.listCount !== undefined && diagnostic.exportCount !== undefined) {
+      parts.push(diagnostic.listCount + ' notas na lista e ' + diagnostic.exportCount + ' no CSV');
+    }
+  }
+  return Object.assign(new Error(parts.join('. ') + '.'), { collectionDiagnostic: diagnostic });
+}
+
 async function collect(date) {
   const python = process.env.PYTHON_EXECUTABLE || 'python3';
-  const {stdout} = await exec(python,[fileURLToPath(new URL('./scripts/uno_billing_collect.py',import.meta.url))], {env:{...process.env,UNO_REPORT_DATE:date},timeout:8*60_000,maxBuffer:15*1024*1024,windowsHide:true});
-  return JSON.parse(stdout.replace(/^\uFEFF/,''));
+  let stdout;
+  try {
+    ({ stdout } = await exec(python, [fileURLToPath(new URL('./scripts/uno_billing_collect.py', import.meta.url))], {
+      env: { ...process.env, UNO_REPORT_DATE: date }, timeout: 8 * 60_000, maxBuffer: 15 * 1024 * 1024, windowsHide: true
+    }));
+  } catch (error) {
+    throw collectionFailure(error);
+  }
+  try {
+    return JSON.parse(stdout.replace(/^\uFEFF/, ''));
+  } catch {
+    throw Object.assign(new Error(collectionReasons.invalid_output + '.'), { collectionDiagnostic: { code: 'invalid_output' } });
+  }
 }
 async function token() {
   const p = new URLSearchParams({client_id:process.env.GRAPH_CLIENT_ID || '',client_secret:process.env.GRAPH_CLIENT_SECRET || '',scope:'https://graph.microsoft.com/.default',grant_type:'client_credentials'});
@@ -111,10 +195,16 @@ export async function runUnoBilling({now=new Date(),manual=false,test=false,dryR
     const existing=await runs.findOne({_id:id});
     if(['sent','sending','send_uncertain'].includes(existing?.status)) return {skipped:existing.status,id};
     if(!manual && existing && (existing.attempts>=MAX_ATTEMPTS || new Date(existing.retryAfter)>now)) return {skipped:'retry_pending_or_exhausted',id};
-    if(!process.env.UNO_USERNAME || !process.env.UNO_PASSWORD) throw Error('Credenciais Uno não configuradas.');
     const recipients=activeAdmins(await db.collection('users').find({},{projection:{name:1,nome:1,email:1,role:1,perfil:1,active:1,ativo:1}}).toArray());
+    if (!dryRun) {
+      await runs.updateOne({_id:id}, {
+        $set: {status:'collecting',startedAt:now,recipients,test,owner},
+        $unset: {collectionDiagnostic:''},
+        $inc: {attempts:1}
+      }, {upsert:true});
+    }
+    if(!process.env.UNO_USERNAME || !process.env.UNO_PASSWORD) throw Error('Credenciais Uno não configuradas.');
     if(!recipients.length) throw Error('Nenhum administrador ativo com e-mail válido.');
-    if(!dryRun) await runs.updateOne({_id:id},{$set:{status:'collecting',startedAt:now,recipients,test,owner},$inc:{attempts:1}},{upsert:true});
     const report=await (dependencies.collect || collect)(date), summary=summarize(report,date), message=buildMail(summary,report,recipients,test);
     if(dryRun) return {preview:true,recipients,summary,subject:message.subject};
     await runs.updateOne({_id:id,owner},{$set:{status:'sending',summary,report,subject:message.subject,sendingAt:new Date()}});
@@ -124,17 +214,21 @@ export async function runUnoBilling({now=new Date(),manual=false,test=false,dryR
     console.log('UNO faturamento: envio aceito',date,recipients.length,summary.totals);
     return {id,status:'sent',recipients,summary,delivery};
   } catch(e) {
-    const error = e.message?.startsWith('Command failed') ? 'Falha na coleta fiscal; conferir sessão, acesso e formato do Uno.' : String(e.message || 'Falha na rotina fiscal.').slice(0,250);
-    if(!dryRun) await runs.updateOne({_id:id},{$set:{status:sending?'send_uncertain':'failed',error,failedAt:new Date(),retryAfter:new Date(Date.now()+RETRY_MS)}},{upsert:true});
+    const error = String(e.message || 'Falha na rotina fiscal.').slice(0,250);
+    const collectionDiagnostic = e.collectionDiagnostic;
+    if(!dryRun) await runs.updateOne({_id:id},{$set:{
+      status:sending?'send_uncertain':'failed',error,failedAt:new Date(),retryAfter:new Date(Date.now()+RETRY_MS),
+      ...(collectionDiagnostic ? {collectionDiagnostic} : {})
+    }},{upsert:true});
     console.error('UNO faturamento:',error);
     if(!dryRun && !sending) {
       const failed=await runs.findOne({_id:id});
       if(failed?.attempts>=MAX_ATTEMPTS && !failed.failureNoticeAttemptedAt && failed.recipients?.length) {
         await runs.updateOne({_id:id},{$set:{failureNoticeAttemptedAt:new Date()}});
-        try {await send({subject:`Alcateia | Falha na consulta Uno | ${date}`,body:{contentType:'Text',content:`A rotina de faturamento não concluiu após ${MAX_ATTEMPTS} tentativas. Nenhum comparativo foi enviado com dados incompletos. Motivo: ${error}`},toRecipients:failed.recipients.map(r=>({emailAddress:{address:r.email}}))});} catch {console.error('UNO: aviso de falha não confirmado.');}
+        try {await (dependencies.send || send)({subject:`Alcateia | Falha na consulta Uno | ${date}`,body:{contentType:'Text',content:`A rotina de faturamento não concluiu após ${MAX_ATTEMPTS} tentativas. Os dados exigem validação antes do envio do comparativo. ${error}`},toRecipients:failed.recipients.map(r=>({emailAddress:{address:r.email}}))});} catch {console.error('UNO: aviso de falha não confirmado.');}
       }
     }
-    throw Error(error);
+    throw Object.assign(new Error(error), collectionDiagnostic ? { collectionDiagnostic } : {});
   } finally {await runs.deleteOne({_id:'execution-lease',owner});}
 }
 export function startUnoBillingScheduler() {
