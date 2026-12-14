@@ -73,6 +73,7 @@ export function buildMail(summary, report, recipients, test = false) {
 const collectionReasons = {
   session_unavailable: 'O Uno informou sessão expirada ou login utilizado em outra estação',
   access_denied: 'O Uno recusou o acesso',
+  terms_review_required: 'O Uno apresentou as Condições de Uso do Sistema. A conta da rotina precisa concluir essa etapa no portal do Uno',
   login_unconfirmed: 'O Uno não confirmou o login na página de seleção de empresas',
   company_unavailable: 'A empresa esperada não foi localizada na seleção do Uno',
   company_unconfirmed: 'O Uno não confirmou a seleção da empresa',

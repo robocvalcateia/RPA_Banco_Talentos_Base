@@ -13,6 +13,7 @@ import urllib.request
 import http.cookiejar
 from datetime import date, timedelta, datetime
 from decimal import Decimal
+from html import unescape
 from html.parser import HTMLParser
 
 BASE = 'https://prata.unoerp.com.br/Alcateiath/'
@@ -150,6 +151,9 @@ class Uno:
         self.stage = 'login'
         html = decode(self.request('sgw0001.do?method=validarLogin', f))
         if 'SGD0024Form' not in html:
+            page_text = ' '.join(norm(unescape(re.sub(r'<[^>]+>', ' ', html))).split())
+            if 'condicoes de uso do sistema' in page_text:
+                raise CollectionError('terms_review_required')
             raise CollectionError('login_unconfirmed')
         return html
     def collect(self, start, end):

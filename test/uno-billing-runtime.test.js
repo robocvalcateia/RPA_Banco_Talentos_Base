@@ -27,6 +27,9 @@ test('collector failures expose only recognized stages and safe metadata', () =>
   assert.equal(collectionFailure({ code: 'ENOENT' }).collectionDiagnostic.code, 'python_unavailable');
   const unknown = collectionFailure({ stderr: 'UNO_COLETA_FALHOU: {"code":"private","stage":"sensitive"}' });
   assert.deepEqual(unknown.collectionDiagnostic, { code: 'collector_failed' });
+  const terms = collectionFailure({ stderr: 'UNO_COLETA_FALHOU: {"code":"terms_review_required","stage":"login"}' });
+  assert.deepEqual(terms.collectionDiagnostic, { code: 'terms_review_required', stage: 'login' });
+  assert.match(terms.message, /Condições de Uso do Sistema.*conta da rotina/);
 });
 
 test('preview leaves the failed run intact and the third attempt only sends the diagnostic', async () => {

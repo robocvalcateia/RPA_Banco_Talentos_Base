@@ -3,6 +3,7 @@ import unittest
 import urllib.error
 from datetime import date
 from pathlib import Path
+from unittest.mock import patch
 
 
 script = Path(__file__).resolve().parents[1] / 'scripts' / 'uno_billing_collect.py'
@@ -42,6 +43,22 @@ class FixtureUno(collector.Uno):
 class UnoBillingCollectTest(unittest.TestCase):
     start = date(2026, 11, 1)
     end = date(2026, 12, 14)
+
+    def test_terms_page_blocks_collection_with_its_own_diagnostic(self):
+        source = collector.Uno()
+        pages = [
+            b'<input type="hidden" name="method" value="validarLogin">',
+            b'<h1>Condi&ccedil;&otilde;es de <span>Uso</span> do Sistema</h1>',
+        ]
+        with patch.dict(collector.os.environ, UNO_USERNAME='fixture', UNO_PASSWORD='fixture'), \
+                patch.object(source, 'request', side_effect=pages) as request:
+            with self.assertRaises(collector.CollectionError) as error:
+                source.collect(self.start, self.end)
+
+        self.assertEqual(request.call_count, 2)
+        self.assertEqual(collector.error_report(error.exception, source), {
+            'code': 'terms_review_required', 'stage': 'login', 'company': None,
+        })
 
     def test_confirms_invoice_list_and_csv_in_both_companies(self):
         report = FixtureUno().collect(self.start, self.end)
