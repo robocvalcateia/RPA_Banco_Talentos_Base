@@ -6,6 +6,9 @@ import { fileURLToPath } from 'node:url';
 const exec = promisify(execFile);
 const ZONE = 'America/Fortaleza';
 const SENDER = 'robocv@alcateiaconsulting.com.br';
+const SCHEDULE_HOUR = 9;
+const CATCHUP_END_HOUR = 18;
+const SCHEDULE_LABEL = `Todos os dias às ${String(SCHEDULE_HOUR).padStart(2, '0')}:00`;
 const MAX_ATTEMPTS = 3;
 const RETRY_MS = 15 * 60_000;
 const LEASE_MS = 10 * 60_000;
@@ -17,8 +20,8 @@ export function localClock(now = new Date()) {
   return { date: `${p.year}-${p.month}-${p.day}`, hour: Number(p.hour), weekday: p.weekday };
 }
 export function due(now = new Date(), enabled = process.env.UNO_BILLING_ENABLED === 'true') {
-  const p = localClock(now);
-  return enabled && !['Sat','Sun'].includes(p.weekday) && p.hour >= 9 && p.hour < 18;
+  const { hour } = localClock(now);
+  return enabled && hour >= SCHEDULE_HOUR && hour < CATCHUP_END_HOUR;
 }
 export function activeAdmins(users) {
   const seen = new Set();
@@ -63,7 +66,7 @@ export function buildMail(summary, report, recipients, test = false) {
   const subject = `${test ? '[TESTE] ' : ''}Alcateia | Faturamento Uno | ${br(s.asOf)} | ${s.current} x ${s.previous}`;
   const rows = s.rows.map(r=>`<tr><td>${escape(r.client)}</td><td>${money(r.previousCents)}</td><td>${money(r.currentCents)}</td><td>${money(r.currentCents-r.previousCents)}</td></tr>`).join('');
   const t=s.totals;
-  const html = `<div style="font:14px Arial;color:#183f4d"><h2>Faturamento bruto por cliente</h2><p>${test?'Teste completo da rotina diária. ':''}Consulta atual ao Uno em ${br(s.asOf)} — matriz e filial.</p><p><b>Mês anterior completo: ${s.previous}.</b> Mês atual acumulado até ${br(s.asOf)}: ${s.current}. Valores por emissão da nota fiscal; notas canceladas excluídas. Não representa recebimentos bancários nem lucro.</p><table cellpadding="9" cellspacing="0" border="1" style="border-collapse:collapse;border-color:#dae4e5"><tr style="background:#183f4d;color:white"><th>Cliente</th><th>${s.previous}</th><th>${s.current} até ${br(s.asOf)}</th><th>Diferença</th></tr>${rows}<tr style="background:#e5f4ef;font-weight:bold"><td>TOTAL</td><td>${money(t.previousCents)}</td><td>${money(t.currentCents)}</td><td>${money(t.currentCents-t.previousCents)}</td></tr></table><p>${t.previousCount} notas no mês anterior; ${t.currentCount} notas no mês atual. As notas e os totais de cada empresa foram conferidos entre a lista do Uno e o arquivo exportado.</p><p>A comparação usa um mês completo e outro ainda em andamento; a diferença não é uma projeção de fechamento. Clientes sem faturamento em um dos meses aparecem com zero.</p><p>Rotina: segunda a sexta-feira, 09h, horário de Fortaleza. Destinatários: administradores ativos do sistema.</p></div>`;
+  const html = `<div style="font:14px Arial;color:#183f4d"><h2>Faturamento bruto por cliente</h2><p>${test?'Teste completo da rotina diária. ':''}Consulta atual ao Uno em ${br(s.asOf)} — matriz e filial.</p><p><b>Mês anterior completo: ${s.previous}.</b> Mês atual acumulado até ${br(s.asOf)}: ${s.current}. Valores por emissão da nota fiscal; notas canceladas excluídas. Não representa recebimentos bancários nem lucro.</p><table cellpadding="9" cellspacing="0" border="1" style="border-collapse:collapse;border-color:#dae4e5"><tr style="background:#183f4d;color:white"><th>Cliente</th><th>${s.previous}</th><th>${s.current} até ${br(s.asOf)}</th><th>Diferença</th></tr>${rows}<tr style="background:#e5f4ef;font-weight:bold"><td>TOTAL</td><td>${money(t.previousCents)}</td><td>${money(t.currentCents)}</td><td>${money(t.currentCents-t.previousCents)}</td></tr></table><p>${t.previousCount} notas no mês anterior; ${t.currentCount} notas no mês atual. As notas e os totais de cada empresa foram conferidos entre a lista do Uno e o arquivo exportado.</p><p>A comparação usa um mês completo e outro ainda em andamento; a diferença não é uma projeção de fechamento. Clientes sem faturamento em um dos meses aparecem com zero.</p><p>Envio ${SCHEDULE_LABEL.toLowerCase()} no horário de Fortaleza, para administradores ativos do sistema.</p></div>`;
   const files = [
     {name:`Comparativo_Uno_${s.asOf}.csv`, text:csv([['Cliente','Código',s.previous,s.current,'Diferença'],...s.rows.map(r=>[r.client,r.code,(r.previousCents/100).toFixed(2).replace('.',','),(r.currentCents/100).toFixed(2).replace('.',','),((r.currentCents-r.previousCents)/100).toFixed(2).replace('.',',')]),['TOTAL','',(t.previousCents/100).toFixed(2).replace('.',','),(t.currentCents/100).toFixed(2).replace('.',','),((t.currentCents-t.previousCents)/100).toFixed(2).replace('.',',')]])},
     {name:`Notas_Uno_${s.asOf}.csv`,text:csv([['Empresa','NF','Série','Código cliente','Cliente','Emissão','Faturamento bruto'],...report.invoices.map(r=>[r.company,r.invoice,r.series,r.clientCode,r.client,br(r.date),(r.grossCents/100).toFixed(2).replace('.',',')])])}
@@ -73,7 +76,8 @@ export function buildMail(summary, report, recipients, test = false) {
 const collectionReasons = {
   session_unavailable: 'O Uno informou sessão expirada ou login utilizado em outra estação',
   access_denied: 'O Uno recusou o acesso',
-  terms_review_required: 'O Uno apresentou as Condições de Uso do Sistema. A conta da rotina precisa concluir essa etapa no portal do Uno',
+  terms_review_required: 'O Uno apresentou as Condições de Uso do Sistema. Revise as condições com a conta da rotina e conclua o Cadastro Inicial de Colaborador se o Uno abrir essa tela',
+  account_setup_required: 'O Uno abriu o Cadastro Inicial de Colaborador. Conclua essa etapa com a conta da rotina no portal do Uno',
   login_unconfirmed: 'O Uno não confirmou o login na página de seleção de empresas',
   company_unavailable: 'A empresa esperada não foi localizada na seleção do Uno',
   company_unconfirmed: 'O Uno não confirmou a seleção da empresa',
@@ -182,7 +186,7 @@ export async function unoBillingStatus() {
   const db=await storage();
   const users=await db.collection('users').find({}, {projection:{name:1,nome:1,email:1,role:1,perfil:1,active:1,ativo:1}}).toArray();
   const runs=await db.collection('unoBillingDailyRuns').find({_id:{$ne:'execution-lease'}},{projection:{report:0}}).sort({startedAt:-1}).limit(8).toArray();
-  return {enabled:process.env.UNO_BILLING_ENABLED==='true',configured:Boolean(process.env.UNO_USERNAME&&process.env.UNO_PASSWORD),schedule:'Segunda a sexta, 09:00',timeZone:ZONE,sender:SENDER,recipients:activeAdmins(users),runs};
+  return {enabled:process.env.UNO_BILLING_ENABLED==='true',configured:Boolean(process.env.UNO_USERNAME&&process.env.UNO_PASSWORD),schedule:SCHEDULE_LABEL,timeZone:ZONE,sender:SENDER,recipients:activeAdmins(users),runs};
 }
 export async function runUnoBilling({now=new Date(),manual=false,test=false,dryRun=false,dependencies={}}={}) {
   if(!manual && !due(now)) return {skipped:'outside_schedule'};

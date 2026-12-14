@@ -1,6 +1,6 @@
 # Relatório diário de faturamento Uno
 
-Rotina executada no servidor web de produção, independente do computador do usuário. Agenda fixa: segunda a sexta às 09:00 de America/Fortaleza. Verificação a cada minuto; retomada após reinício até 18:00. Feriados não são excluídos.
+O servidor de produção executa a rotina todos os dias às 09:00, no horário de Fortaleza, inclusive fins de semana e feriados. A agenda é verificada a cada minuto e permite retomada após reinício antes das 18:00.
 
 ## Configuração no ambiente de produção
 
@@ -28,4 +28,6 @@ Mongo `unoBillingDailyRuns` preserva competência, notas, totais, hashes dos CSV
 Aceite HTTP 202 do Graph confirma submissão ao serviço; não comprova leitura ou entrega em todas as caixas. O teste de implantação deve confirmar a chegada na caixa do destinatário.
 
 O Uno pode invalidar sessões simultâneas da mesma conta. A rotina realiza somente leitura e exportação; não altera notas, títulos, baixas ou cadastros. A aplicação precisa permanecer ativa e as credenciais/permissões devem continuar válidas.
+
+Quando o Uno solicitar revisão das Condições de Uso ou exibir o Cadastro Inicial de Colaborador, o alerta informa a pendência. A pessoa responsável pela conta conclui a etapa no portal do Uno.
 

@@ -44,21 +44,24 @@ class UnoBillingCollectTest(unittest.TestCase):
     start = date(2026, 11, 1)
     end = date(2026, 12, 14)
 
-    def test_terms_page_blocks_collection_with_its_own_diagnostic(self):
-        source = collector.Uno()
-        pages = [
-            b'<input type="hidden" name="method" value="validarLogin">',
-            b'<h1>Condi&ccedil;&otilde;es de <span>Uso</span> do Sistema</h1>',
-        ]
-        with patch.dict(collector.os.environ, UNO_USERNAME='fixture', UNO_PASSWORD='fixture'), \
-                patch.object(source, 'request', side_effect=pages) as request:
-            with self.assertRaises(collector.CollectionError) as error:
-                source.collect(self.start, self.end)
+    def test_account_actions_block_collection_with_a_specific_diagnostic(self):
+        account_pages = {
+            'terms_review_required': b'<h1>Condi&ccedil;&otilde;es de <span>Uso</span> do Sistema</h1>',
+            'account_setup_required': b'<title>UNO ERP - SGW0012 - Cadastro Inicial de Colaborador</title>',
+        }
+        for code, login_page in account_pages.items():
+            with self.subTest(code=code):
+                source = collector.Uno()
+                initial = b'<input type="hidden" name="method" value="validarLogin">'
+                with patch.dict(collector.os.environ, UNO_USERNAME='fixture', UNO_PASSWORD='fixture'), \
+                        patch.object(source, 'request', side_effect=[initial, login_page]) as request:
+                    with self.assertRaises(collector.CollectionError) as error:
+                        source.collect(self.start, self.end)
 
-        self.assertEqual(request.call_count, 2)
-        self.assertEqual(collector.error_report(error.exception, source), {
-            'code': 'terms_review_required', 'stage': 'login', 'company': None,
-        })
+                self.assertEqual(request.call_count, 2)
+                self.assertEqual(collector.error_report(error.exception, source), {
+                    'code': code, 'stage': 'login', 'company': None,
+                })
 
     def test_confirms_invoice_list_and_csv_in_both_companies(self):
         report = FixtureUno().collect(self.start, self.end)

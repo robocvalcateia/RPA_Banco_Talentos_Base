@@ -152,6 +152,8 @@ class Uno:
         html = decode(self.request('sgw0001.do?method=validarLogin', f))
         if 'SGD0024Form' not in html:
             page_text = ' '.join(norm(unescape(re.sub(r'<[^>]+>', ' ', html))).split())
+            if 'cadastro inicial de colaborador' in page_text:
+                raise CollectionError('account_setup_required')
             if 'condicoes de uso do sistema' in page_text:
                 raise CollectionError('terms_review_required')
             raise CollectionError('login_unconfirmed')
