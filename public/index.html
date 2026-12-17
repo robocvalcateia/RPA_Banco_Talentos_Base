@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;400;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="/styles.css?v=20261209-fechamento-mensal" />
+    <link rel="stylesheet" href="/styles.css?v=20261217-reforma" />
       <link rel="stylesheet" href="/opportunity-intake.css?v=20261004" />
   </head>
   <body class="auth-locked">
@@ -378,9 +378,9 @@
             <label>Cenário
               <select name="scenario" id="taxReformScenarioSelect" required>
                 <option value="">Selecione</option>
-                <option value="legal">Referência atual</option>
+                <option value="legal">Referência atual e projeção</option>
                 <option value="conservative">Conservador</option>
-                <option value="probable">Provável / referência atual</option>
+                <option value="probable">Projeção padrão</option>
                 <option value="optimistic">Otimista</option>
                 <option value="custom">Personalizado</option>
               </select>
@@ -403,10 +403,10 @@
             <label>Margem desejada (%)
               <input name="targetMargin" type="number" min="0" max="95" step="0.01" required />
             </label>
-            <label>CBS referência (%)
+            <label>CBS projetada a partir de 2028 (%)
               <input name="cbsRate" type="number" min="0" max="100" step="0.0001" required />
             </label>
-            <label>IBS referência estimada (%)
+            <label>IBS integral estimado (%)
               <input name="ibsRate" type="number" min="0" max="100" step="0.0001" required />
             </label>
             <label>Aproveitamento crédito (%)
@@ -430,7 +430,9 @@
             <button class="primary-action" type="submit">Calcular simulação</button>
           </form>
           <p class="tax-reform-reference-note">
-            Base atualizada em 09/11/2026: em 2026, destaque de CBS 0,9% e IBS 0,1%, com dispensa/compensação condicionada às obrigações acessórias. Para 2027, o TCU calculou CBS de referência de 11,3%, ainda sujeita à fixação pelo Senado; o cálculo aplica a redução legal de 0,1 p.p. em 2027 e 2028. A referência do IBS permanece como premissa editável de planejamento.
+            Base de 17/12/2026. A CBS de 2027 é de 10,40% para serviços comuns do regime regular. A referência de 10,50% fixada pelo Senado tem redução de 0,10 ponto percentual. O IBS é de 0,10% em 2027 e 2028. Os campos de cenário definem a CBS a partir de 2028 e o IBS a partir de 2029.
+            <a href="https://legis.senado.gov.br/norma/44612226/publicacao/44616287" target="_blank" rel="noopener">Resolução do Senado nº 61/2026</a> ·
+            <a href="https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214compilado.htm" target="_blank" rel="noopener">LC 214/2025</a>
           </p>
         </section>
 
@@ -450,6 +452,7 @@
                   <th>Total nota</th>
                   <th>CBS</th>
                   <th>IBS</th>
+                  <th>ISS do perfil</th>
                   <th>Tributos econômicos</th>
                   <th>Créditos</th>
                   <th>Retenções</th>
@@ -526,18 +529,46 @@
               <input id="allocationPriceResult" readonly />
             </label>
           </form>
-          <p class="tax-reform-reference-note">
-            A projeção começa em 2026 e separa alíquota destacada de impacto econômico. CBS 11,3% é a referência calculada pelo TCU, com redução legal de 0,1 p.p. em 2027 e 2028; IBS 18,7% permanece como premissa de planejamento até definição oficial.
-          </p>
         </section>
         <section class="panel">
           <div class="panel-heading">
             <div>
               <h2>Previsão Reforma Tributária</h2>
-              <span id="allocationPriceForecastSummary">Mantendo a margem da razão selecionada</span>
+              <span id="allocationPriceForecastSummary">Informe valor compra ou venda para projetar</span>
             </div>
           </div>
+          <p class="tax-reform-reference-note">
+            De 2027 a 2033. Para serviços comuns do regime regular em 2027, CBS de 10,40% e IBS de 0,10%, dividido em 0,05% estadual e 0,05% municipal. A CBS a partir de 2028 e o IBS a partir de 2029 são estimados. A variação usa como base o valor de venda da simulação.
+          </p>
           <div class="allocation-forecast-strip" id="allocationPriceForecastStrip"></div>
+          <p class="allocation-forecast-method">
+            O cenário usa CBS de referência de 10,50% para os anos ainda sem alíquota definida e IBS integral estimado de 18,70%. A carga líquida inclui créditos estimados. O acréscimo fiscal só aumenta o preço quando essa carga supera a do cenário-base.
+            <a href="https://legis.senado.gov.br/norma/44612226/publicacao/44616287" target="_blank" rel="noopener">Resolução do Senado nº 61/2026</a> ·
+            <a href="https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214compilado.htm" target="_blank" rel="noopener">LC 214/2025</a> ·
+            <a href="https://www.planalto.gov.br/ccivil_03/constituicao/emendas/emc/emc132.htm" target="_blank" rel="noopener">EC 132/2023</a>
+          </p>
+          <details class="allocation-tax-guidance" open>
+            <summary>Obrigações e prazos para 2027</summary>
+            <div class="allocation-tax-guidance-grid">
+              <section>
+                <h3>NFS-e e créditos</h3>
+                <p>Serviços gerais sujeitos ao ISS seguem o cronograma já vigente. O prazo de 1º de março de 2027 vale para exceções, como os serviços de TI dos subitens 1.03, 1.05 e 1.09 da LC 116/2003.</p>
+                <p>Confira o código de serviço, a classificação tributária, o destino e os campos de CBS e IBS no emissor. Nas notas de fornecedores, confira o regime e o crédito da operação.</p>
+                <a href="https://www.gov.br/nfse/pt-br/noticias/cgnfs-e-informa-ato-conjunto-rfb-cgibs-no-7-2026-atualiza-o-cronograma-de-obrigatoriedade-de-emissao-da-nfs-e-para-ibs-e-cbs/" target="_blank" rel="noopener">Cronograma da NFS-e</a> ·
+                <a href="https://cgibs.gov.br/upload/arquivos/202612/11072359-ato-tecnico-conjunto-n-15-nfse-vf.pdf" target="_blank" rel="noopener">Leiaute técnico aprovado</a>
+              </section>
+              <section>
+                <h3>Recolhimento transitório</h3>
+                <ul>
+                  <li>IBS de janeiro a março vence no último dia útil de abril.</li>
+                  <li>CBS de janeiro a maio e IBS de abril e maio têm saldo no último dia útil do segundo mês seguinte.</li>
+                  <li>De junho a outubro, o saldo dos dois tributos vence no dia 15 do segundo mês seguinte, com antecipação para o dia útil anterior se necessário.</li>
+                </ul>
+                <p>Nas competências sujeitas à estimativa, recolha-a até o último dia útil do mês seguinte ou quite o saldo integral nesse prazo. Use a apuração assistida quando disponibilizada.</p>
+                <a href="https://cgibs.gov.br/upload/arquivos/202612/16081724-ato-conjunto-rfb-cgibs-15-14-12-dou.pdf" target="_blank" rel="noopener">Ato Conjunto RFB/CGIBS nº 15/2026</a>
+              </section>
+            </div>
+          </details>
         </section>
       </section>
 
@@ -1251,7 +1282,7 @@
           <div class="panel-heading">
             <div>
               <h2>Candidato selecionado</h2>
-              <span id="selectedCurriculumName">Selecione um talento na tabela acima</span>
+              <span id="selectedCurriculumName" tabindex="-1">Selecione um talento na tabela acima</span>
             </div>
             <span id="selectedCurriculumId"></span>
           </div>
@@ -2114,6 +2145,6 @@
     <script src="/email-logs.js?v=20260925-email-log"></script>
     <script src="/opportunity-intake.js?v=20261004"></script>
     <script src="/allocated-monthly.js?v=20261209-fechamento-mensal"></script>
-    <script src="/app.js?v=20261210-cv-lotes-talentos"></script>
+    <script src="/app.js?v=20261217-talentos-reforma"></script>
   </body>
 </html>

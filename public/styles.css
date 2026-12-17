@@ -1315,11 +1315,8 @@ html,
 
 .allocation-forecast-strip {
   display: grid;
-  grid-auto-columns: minmax(150px, 1fr);
-  grid-auto-flow: column;
-  gap: 10px;
-  overflow-x: auto;
-  padding-bottom: 4px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 162px), 1fr));
+  gap: 12px;
 }
 
 .allocation-forecast-card {
@@ -1327,27 +1324,98 @@ html,
   border-radius: 8px;
   background: var(--surface-soft);
   display: grid;
-  gap: 7px;
-  min-height: 132px;
-  min-width: 150px;
+  align-content: start;
+  gap: 10px;
+  min-width: 0;
   padding: 13px;
 }
 
-.allocation-forecast-card span {
-  color: var(--alcateia-green);
-  font-size: 0.78rem;
-  font-weight: 800;
+.allocation-forecast-card h3 {
+  margin: 0;
+  color: #006f5a;
+  font-size: 1rem;
 }
 
-.allocation-forecast-card strong {
+.allocation-forecast-sale {
+  display: grid;
+  gap: 3px;
+  color: var(--muted);
+  font-size: 0.79rem;
+}
+
+.allocation-forecast-sale strong {
   color: var(--ink);
-  font-size: 1.02rem;
+  font-size: 1.24rem;
   line-height: 1.2;
 }
 
-.allocation-forecast-card small {
+.allocation-forecast-card dl {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-top: 9px;
+  border-top: 1px solid var(--line);
+  font-size: 0.78rem;
+}
+
+.allocation-forecast-card dl div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 6px;
+}
+
+.allocation-forecast-card dt,
+.allocation-forecast-method {
   color: var(--muted);
-  font-size: 0.82rem;
+}
+
+.allocation-forecast-card dd {
+  margin: 0;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.allocation-forecast-strip .empty-state {
+  grid-column: 1 / -1;
+}
+
+.allocation-forecast-method {
+  margin: 12px 0 18px;
+  font-size: 0.88rem;
+}
+
+.allocation-tax-guidance summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.allocation-tax-guidance-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 285px), 1fr));
+  gap: 12px;
+  margin-top: 12px;
+  font-size: 0.9rem;
+}
+
+.allocation-tax-guidance-grid > section {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 14px;
+}
+
+.allocation-tax-guidance-grid h3 {
+  margin: 0 0 8px;
+  font-size: 1rem;
+}
+
+.allocation-tax-guidance-grid p,
+.allocation-tax-guidance-grid ul {
+  margin: 0 0 8px;
+}
+
+.allocation-tax-guidance-grid ul {
+  padding-left: 19px;
 }
 
 .finance-projection-grid {

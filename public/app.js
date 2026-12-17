@@ -77,6 +77,7 @@ const state = {
   selectedCurriculumId: '',
   curriculumEditing: false,
   curriculumActiveTab: 'list',
+  curriculumListScrollY: 0,
   cvReturnContext: null,
   selectedCvSearchResultKeys: new Set(),
   opportunityCandidateSearchResults: [],
@@ -236,6 +237,7 @@ function clearWorkspaceData() {
   state.curriculumDetail = null;
   state.selectedCurriculumId = '';
   state.curriculumActiveTab = 'list';
+  state.curriculumListScrollY = 0;
   state.curriculumEditing = false;
   state.cvReturnContext = null;
   state.opportunityCandidateSearchResults = [];
@@ -4495,9 +4497,12 @@ function readCurriculumDetailForm() {
   };
 }
 
-async function selectCurriculum(curriculumId, { navigate = false } = {}) {
+async function selectCurriculum(curriculumId, { navigate = false, row = null } = {}) {
   const id = String(curriculumId || '').trim();
   if (!id) return;
+  const status = row?.querySelector('[data-curriculum-detail-status]');
+  if (status?.textContent) return;
+  if (status) status.textContent = 'Abrindo detalhes…';
   const request = ++curriculumDetailRequest;
   const token = session.token;
   const sourceView = state.activeView;
@@ -4512,11 +4517,12 @@ async function selectCurriculum(curriculumId, { navigate = false } = {}) {
     if (token !== session.token || request !== curriculumDetailRequest || state.activeView !== 'curriculums') return;
     state.curriculumDetail = curriculum;
     state.selectedCurriculumId = curriculumIdentifier(curriculum);
-    state.curriculumActiveTab = 'detail';
-    setCurriculumDetailEditing(false);
-    renderCurriculums();
+    state.curriculumEditing = false;
+    openCurriculumTab('detail', sourceView === 'curriculums' ? window.scrollY : 0);
   } catch (error) {
     if (token === session.token && request === curriculumDetailRequest) toast(error.message || 'Currículo não encontrado na base interna.');
+  } finally {
+    if (status) status.textContent = '';
   }
 }
 
@@ -4547,14 +4553,27 @@ function keepUpdatedCurriculum(updated, previousId) {
   }
 }
 
-function openCurriculumTab(tab) {
+function openCurriculumTab(tab, listScrollY = window.scrollY) {
   if (tab === 'detail' && !selectedCurriculum()) {
     toast('Selecione um candidato antes de abrir os detalhes.');
     return;
   }
 
+  const previousTab = state.curriculumActiveTab;
+  if (tab === 'detail' && previousTab === 'list') state.curriculumListScrollY = listScrollY;
   state.curriculumActiveTab = tab;
   renderCurriculums();
+
+  if (tab === 'detail') {
+    const tabs = $('#curriculumListTabButton');
+    const headerHeight = $('.topbar')?.offsetHeight || 0;
+    if (tabs) {
+      window.scrollTo({ top: tabs.getBoundingClientRect().top + window.scrollY - headerHeight - 12, behavior: 'instant' });
+    }
+    $('#selectedCurriculumName')?.focus({ preventScroll: true });
+  } else if (previousTab === 'detail') {
+    window.scrollTo({ top: state.curriculumListScrollY, behavior: 'instant' });
+  }
 }
 
 function renderCurriculumTabs() {
@@ -4575,22 +4594,12 @@ function renderCurriculumTabs() {
   if (listPanel) {
     listPanel.classList.toggle('hidden', state.curriculumActiveTab !== 'list');
   }
+  $('#curriculumDetailPanel')?.classList.toggle('hidden', state.curriculumActiveTab !== 'detail' || !hasSelected);
 }
 
 function renderCurriculumDetail() {
-  const panel = $('#curriculumDetailPanel');
   const curriculum = selectedCurriculum();
-
-  if (!panel) return;
-
-const shouldShowDetail = Boolean(curriculum) && state.curriculumActiveTab === 'detail';
-
-if (!shouldShowDetail) {
-  panel.classList.add('hidden');
-  return;
-}
-
-panel.classList.remove('hidden');
+  if (!curriculum || state.curriculumActiveTab !== 'detail') return;
   const returnButton = $('#returnToCvResultsButton');
   if (returnButton) returnButton.hidden = !state.cvReturnContext;
   const selectedNameElement = $('#selectedCurriculumName');
@@ -5270,6 +5279,7 @@ const curriculumRows = curriculums
       <tr class="${isSelected ? 'selected-row' : ''}" data-select-curriculum="${escapeHtml(id)}">
         <td>
           <strong class="${isCurriculumBlacklisted(curriculum) ? 'blackflag-name' : ''}">${highlightSearchTerms(curriculum.nome || '-', highlightQuery)}</strong>
+          <span class="search-inline-status running" data-curriculum-detail-status role="status"></span>
         </td>
 
         <td class="talent-long-text">
@@ -5339,7 +5349,7 @@ function formatRatio(value, digits = 2) {
 
 const taxReformEstablishments = {
   'sp-matriz': {
-    label: 'Alcateia Sao Paulo - Matriz',
+    label: 'Alcateia São Paulo - Matriz',
     cnpj: '26.119.211/0001-31',
     city: 'Sao Paulo/SP',
     address: 'Rua Fiacao da Saude, 145, Conj. 114',
@@ -5368,7 +5378,7 @@ const taxReformServiceProfiles = {
       origin: 'CNPJ Matriz; FDC Sao Paulo com ISS 2,9% para consultoria em TI'
     },
     alocacao: {
-      label: 'Alocacao / fornecimento de mao-de-obra',
+      label: 'Alocação / fornecimento de mão de obra',
       cnae: '78.10-8-00 / 62.04-0-00',
       municipalCode: 'A validar no CCM SP',
       issRate: 0.029,
@@ -5416,7 +5426,7 @@ const taxReformServiceProfiles = {
       origin: 'CNPJ Filial; tabela Barueri consultoria em informatica 2%'
     },
     alocacao: {
-      label: 'Alocacao / fornecimento de mao-de-obra',
+      label: 'Alocação / fornecimento de mão de obra',
       cnae: '78.10-8-00',
       municipalCode: '170501220',
       issRate: 0.02,
@@ -5452,20 +5462,26 @@ const taxReformServiceProfiles = {
 };
 
 const taxReformCurrentBasis = Object.freeze({
-  updatedAt: '09/11/2026',
-  cbs2027ReferenceRate: 0.113,
+  updatedAt: '17/12/2026',
+  cbs2027ReferenceRate: 0.105,
+  cbsPlanningReferenceRate: 0.105,
   ibsPlanningReferenceRate: 0.187,
-  totalReferenceReviewThreshold: 0.265,
-  cbsStatus: '11,3% calculados pelo TCU em 28/10/2026; fixacao pelo Senado ainda pendente.',
-  ibsStatus: '18,7% usados apenas como premissa de planejamento; a aliquota de referencia do IBS ainda nao foi definida.'
+  cbs2027And2028Reduction: 0.001,
+  cbsStatus: 'A Resolução do Senado nº 61/2026 fixou a referência de 2027 em 10,5%. Para serviços no regime regular sem redução específica, a CBS de 2027 é de 10,4%, conforme o art. 347 da LC 214/2025.',
+  ibsStatus: 'Em 2027 e 2028, IBS de 0,10% (0,05% estadual e 0,05% municipal). De 2029 em diante, os percentuais do IBS nesta tela são projeções.'
 });
 
+const taxReformDefaultScenarioRates = {
+  cbsRate: taxReformCurrentBasis.cbsPlanningReferenceRate * 100,
+  ibsRate: taxReformCurrentBasis.ibsPlanningReferenceRate * 100
+};
+
 const taxReformScenarioPresets = {
-  legal: { label: 'Referencia atual', cbsRate: 11.3, ibsRate: 18.7, creditUtilization: 90, risk: 'Medio' },
-  conservative: { label: 'Conservador', cbsRate: 11.8, ibsRate: 19.2, creditUtilization: 80, risk: 'Alto' },
-  probable: { label: 'Provavel / referencia atual', cbsRate: 11.3, ibsRate: 18.7, creditUtilization: 90, risk: 'Medio' },
-  optimistic: { label: 'Otimista', cbsRate: 10.8, ibsRate: 17.7, creditUtilization: 100, risk: 'Baixo' },
-  custom: { label: 'Personalizado', cbsRate: 11.3, ibsRate: 18.7, creditUtilization: 90, risk: 'A validar' }
+  legal: { label: 'Referência atual e projeção', ...taxReformDefaultScenarioRates, creditUtilization: 90, risk: 'Médio' },
+  conservative: { label: 'Conservador', cbsRate: 11, ibsRate: 19.2, creditUtilization: 80, risk: 'Alto' },
+  probable: { label: 'Projeção padrão', ...taxReformDefaultScenarioRates, creditUtilization: 90, risk: 'Médio' },
+  optimistic: { label: 'Otimista', cbsRate: 10, ibsRate: 17.7, creditUtilization: 100, risk: 'Baixo' },
+  custom: { label: 'Personalizado', ...taxReformDefaultScenarioRates, creditUtilization: 90, risk: 'A validar' }
 };
 
 const taxReformTransitionFactors = {
@@ -5482,28 +5498,27 @@ const taxReformTransitionFactors = {
   2027: {
     pisCofinsLegacy: 0,
     issLegacy: 1,
-    cbsReferenceShare: 1,
-    cbsReferenceReduction: 0.001,
+    cbsFixedRate: taxReformCurrentBasis.cbs2027ReferenceRate - taxReformCurrentBasis.cbs2027And2028Reduction,
     ibsReferenceShare: 0,
     ibsFixedRate: 0.001,
     newTaxEconomicFactor: 1,
-    note: 'PIS/COFINS extintos; CBS de referencia reduzida em 0,1 p.p.; IBS-teste de 0,1%; ISS permanece integral.'
+    note: 'CBS de 10,4% substitui PIS/Cofins. IBS de 0,10% e ISS integral.'
   },
   2028: {
     pisCofinsLegacy: 0,
     issLegacy: 1,
     cbsReferenceShare: 1,
-    cbsReferenceReduction: 0.001,
+    cbsReferenceReduction: taxReformCurrentBasis.cbs2027And2028Reduction,
     ibsReferenceShare: 0,
     ibsFixedRate: 0.001,
     newTaxEconomicFactor: 1,
-    note: 'CBS de referencia reduzida em 0,1 p.p.; IBS-teste de 0,1%; ISS permanece integral.'
+    note: 'CBS projetada com redução de 0,1 p.p. IBS de 0,10% e ISS integral.'
   },
-  2029: { pisCofinsLegacy: 0, issLegacy: 0.9, cbsReferenceShare: 1, ibsReferenceShare: 0.1, newTaxEconomicFactor: 1, note: 'CBS integral; IBS em 10% da referencia e ISS em 90%.' },
-  2030: { pisCofinsLegacy: 0, issLegacy: 0.8, cbsReferenceShare: 1, ibsReferenceShare: 0.2, newTaxEconomicFactor: 1, note: 'CBS integral; IBS em 20% da referencia e ISS em 80%.' },
-  2031: { pisCofinsLegacy: 0, issLegacy: 0.7, cbsReferenceShare: 1, ibsReferenceShare: 0.3, newTaxEconomicFactor: 1, note: 'CBS integral; IBS em 30% da referencia e ISS em 70%.' },
-  2032: { pisCofinsLegacy: 0, issLegacy: 0.6, cbsReferenceShare: 1, ibsReferenceShare: 0.4, newTaxEconomicFactor: 1, note: 'CBS integral; IBS em 40% da referencia e ISS em 60%.' },
-  2033: { pisCofinsLegacy: 0, issLegacy: 0, cbsReferenceShare: 1, ibsReferenceShare: 1, newTaxEconomicFactor: 1, note: 'Modelo integral pos-Reforma: CBS e IBS integrais; ISS encerrado.' }
+  2029: { pisCofinsLegacy: 0, issLegacy: 0.9, cbsReferenceShare: 1, ibsReferenceShare: 0.1, newTaxEconomicFactor: 1, note: 'ISS em 90% da alíquota do perfil. IBS estimado em 10% da premissa integral.' },
+  2030: { pisCofinsLegacy: 0, issLegacy: 0.8, cbsReferenceShare: 1, ibsReferenceShare: 0.2, newTaxEconomicFactor: 1, note: 'ISS em 80% da alíquota do perfil. IBS estimado em 20% da premissa integral.' },
+  2031: { pisCofinsLegacy: 0, issLegacy: 0.7, cbsReferenceShare: 1, ibsReferenceShare: 0.3, newTaxEconomicFactor: 1, note: 'ISS em 70% da alíquota do perfil. IBS estimado em 30% da premissa integral.' },
+  2032: { pisCofinsLegacy: 0, issLegacy: 0.6, cbsReferenceShare: 1, ibsReferenceShare: 0.4, newTaxEconomicFactor: 1, note: 'ISS em 60% da alíquota do perfil. IBS estimado em 40% da premissa integral.' },
+  2033: { pisCofinsLegacy: 0, issLegacy: 0, cbsReferenceShare: 1, ibsReferenceShare: 1, newTaxEconomicFactor: 1, note: 'ISS encerrado. CBS e IBS calculados pelas alíquotas integrais do cenário.' }
 };
 
 function resolveTaxReformYearRates(year, cbsReferenceRate, ibsReferenceRate) {
@@ -5610,11 +5625,11 @@ function taxReformYearRows(inputs) {
       priceBase = inputs.priceCeiling * ((1 + inputs.annualAdjustment) ** elapsed);
     }
 
-    const reformHighlighted = priceBase * yearRates.reformNominalRate;
-    const noteTotal = priceBase + reformHighlighted;
+    const noteTotal = priceBase * (1 + reformEconomicRate);
     const grossEconomicTax = priceBase * economicRate;
     const netEconomicTax = Math.max(grossEconomicTax - credits, 0);
-    const retentions = priceBase * (profile.irrfRate + profile.csrfRate);
+    const federalWithholdingRate = transition.pisCofinsLegacy ? profile.csrfRate : Math.min(profile.csrfRate, 0.01);
+    const retentions = priceBase * (profile.irrfRate + federalWithholdingRate);
     const cashReceived = noteTotal - retentions;
     const profit = priceBase - costGross - netEconomicTax;
     const effectiveMargin = priceBase > 0 ? profit / priceBase : 0;
@@ -5685,7 +5700,7 @@ function renderTaxReformSimulator() {
   if (!table) return;
 
   if (!simulation?.rows?.length) {
-    table.innerHTML = '<tr><td colspan="11">Informe os parametros e calcule a simulacao.</td></tr>';
+    table.innerHTML = '<tr><td colspan="12">Informe os parâmetros e calcule a simulação.</td></tr>';
     $('#taxReformResultSummary').textContent = 'Aguardando cálculo';
     $('#taxReformConclusion').textContent = 'Calcule uma simulação para gerar a leitura executiva.';
     $('#taxReformMemory').innerHTML = '<li>Sem cálculo gerado.</li>';
@@ -5702,6 +5717,7 @@ function renderTaxReformSimulator() {
       <td>${formatCurrency(row.noteTotal)}</td>
       <td>${formatTaxReformRate(row.cbsNominalRate, row.cbsEconomicRate)}</td>
       <td>${formatTaxReformRate(row.ibsNominalRate, row.ibsEconomicRate)}</td>
+      <td>${formatRatio(row.legacyMunicipalRate * 100)}</td>
       <td>${formatCurrency(row.netEconomicTax)}</td>
       <td>${formatCurrency(row.credits)}</td>
       <td>${formatCurrency(row.retentions)}</td>
@@ -5719,24 +5735,18 @@ function renderTaxReformSimulator() {
     : '';
   $('#taxReformConclusion').textContent = `No cenario ${taxReformScenarioPresets[inputs.scenarioKey]?.label || 'selecionado'}, a simulacao de ${modeLabel} encerra ${inputs.endYear} com margem efetiva de ${formatRatio(lastRow.effectiveMargin * 100)} e carga liquida de ${formatRatio(lastRow.netTaxRate * 100)}. A variacao frente ao ano inicial e de ${formatRatio(marginDelta)} na margem e ${formatRatio(taxDelta)} p.p. na carga.${transitionOpening} Risco ${risk}: validar creditos, retencoes e fonte fiscal antes de converter em proposta.`;
 
-  const combinedReferenceRate = inputs.cbsRate + inputs.ibsRate;
-  const combinedReferenceWarning = combinedReferenceRate > taxReformCurrentBasis.totalReferenceReviewThreshold
-    ? `Alerta de planejamento: CBS + IBS de referencia somam ${formatRatio(combinedReferenceRate * 100)}, acima do parametro de 26,5% que aciona revisao legislativa prevista para 2031; isso nao funciona como teto automatico da simulacao.`
-    : '';
-
   $('#taxReformMemory').innerHTML = [
     `Base normativa consultada em ${taxReformCurrentBasis.updatedAt}: ${taxReformCurrentBasis.cbsStatus}`,
     taxReformCurrentBasis.ibsStatus,
     `Filial: ${lastRow.establishment.label}; CNPJ ${lastRow.establishment.cnpj}; municipio ${lastRow.establishment.city}.`,
     `Servico: ${lastRow.profile.label}; CNAE ${lastRow.profile.cnae}; codigo municipal ${lastRow.profile.municipalCode}; origem ${lastRow.profile.origin}.`,
-    `Modo: ${modeLabel}; cenario: ${taxReformScenarioPresets[inputs.scenarioKey]?.label || '-'}; CBS ${formatRatio(inputs.cbsRate * 100)}; IBS ${formatRatio(inputs.ibsRate * 100)}.`,
-    `Aplicacao 2027/2028: CBS de referencia menos 0,1 p.p. e IBS-teste de 0,1%, conforme a transicao legal.`,
+    `Modo ${modeLabel}. Cenário ${taxReformScenarioPresets[inputs.scenarioKey]?.label || '-'}. CBS de referência projetada de ${formatRatio(inputs.cbsRate * 100)} a partir de 2028. IBS integral estimado em ${formatRatio(inputs.ibsRate * 100)}.`,
+    'A projeção de caixa para serviços correntes de 2027 em diante considera IRRF e CSLL quando previstos no perfil. Os vencimentos de CBS e IBS seguem a apuração, conforme o Ato Conjunto RFB/CGIBS nº 15/2026.',
     `Inicio ${firstRow.year}: CBS destacada ${formatRatio(firstRow.cbsNominalRate * 100)} e IBS destacado ${formatRatio(firstRow.ibsNominalRate * 100)}; efeitos economicos de ${formatRatio(firstRow.cbsEconomicRate * 100)} e ${formatRatio(firstRow.ibsEconomicRate * 100)}, respectivamente.`,
     `Carga do ano final: PIS/COFINS legado ${formatRatio(lastRow.legacyFederalRate * 100)}, ISS legado ${formatRatio(lastRow.legacyMunicipalRate * 100)}, CBS ${formatRatio(lastRow.cbsEconomicRate * 100)}, IBS ${formatRatio(lastRow.ibsEconomicRate * 100)}.`,
     `Custo bruto final: ${formatCurrency(lastRow.costGross)}; credito estimado: ${formatCurrency(lastRow.credits)}; custo liquido economico: ${formatCurrency(Math.max(lastRow.costGross - lastRow.credits, 0))}.`,
     `Tributos economicos liquidos: ${formatCurrency(lastRow.netEconomicTax)}; retencoes: ${formatCurrency(lastRow.retentions)}; caixa recebido: ${formatCurrency(lastRow.cashReceived)}.`,
     `Transicao ${lastRow.year}: ${lastRow.transition.note}`,
-    combinedReferenceWarning,
     lastRow.profile.requiresFiscalReview ? 'Alerta: perfil fiscal depende de validacao no cadastro municipal antes de virar proposta.' : '',
     inputs.assumption ? `Premissa informada: ${inputs.assumption}` : 'Premissa: parametros em draft exigem validacao contabil/fiscal antes de publicacao.'
   ].filter(Boolean).map((item) => `<li>${escapeHtml(item)}</li>`).join('');
@@ -5800,6 +5810,7 @@ function allocationForecastRows(form = $('#allocationPriceForm')) {
   const ibsRate = scenario.ibsRate / 100;
 
   return Object.entries(taxReformTransitionFactors)
+    .filter(([year]) => Number(year) >= 2027)
     .map(([year, transition]) => {
       const numericYear = Number(year);
       const yearsAfterBase = Math.max(numericYear - 2026, 0);
@@ -5829,6 +5840,7 @@ function allocationForecastRows(form = $('#allocationPriceForm')) {
         ibsNominalRate: yearRates.ibsNominalRate,
         cbsEconomicRate: yearRates.cbsEconomicRate,
         ibsEconomicRate: yearRates.ibsEconomicRate,
+        issRate: profile.issRate * transition.issLegacy,
         netTaxRate,
         incrementalTaxRate,
         requiredSaleValue,
@@ -5836,7 +5848,6 @@ function allocationForecastRows(form = $('#allocationPriceForm')) {
         viable: denominator > 0
       };
     })
-    .filter((row) => row.year >= 2026 && row.year <= 2033)
     .sort((first, second) => first.year - second.year);
 }
 
@@ -5850,8 +5861,9 @@ function renderAllocationPriceResult() {
   const profile = allocationTaxProfileFromKey(inputs.taxProfileKey);
   const summary = $('#allocationPriceForecastSummary');
   if (summary) {
+    const issBase = `ISS base de ${formatRatio(profile.issRate * 100)}${profile.requiresFiscalReview ? ' a validar no cadastro municipal' : ''}`;
     summary.textContent = inputs.purchaseValue > 0
-      ? `${profile.label}; razão ${inputs.ratio}; CBS ref. ${formatRatio(taxReformCurrentBasis.cbs2027ReferenceRate * 100)}; IBS premissa ${formatRatio(taxReformCurrentBasis.ibsPlanningReferenceRate * 100)}; reajuste ${formatRatio(inputs.annualAdjustment * 100)} ao ano`
+      ? `${profile.label} · Razão ${inputs.ratio} · Reajuste de ${formatRatio(inputs.annualAdjustment * 100)} ao ano · ${issBase}`
       : 'Informe valor compra ou venda para projetar';
   }
 
@@ -5864,14 +5876,17 @@ function renderAllocationPriceResult() {
   const rows = allocationForecastRows(form);
   strip.innerHTML = rows.map((row) => `
     <article class="allocation-forecast-card">
-      <span>${row.year}</span>
-      <strong>${row.viable ? formatCurrency(row.requiredSaleValue) : 'Inviavel'}</strong>
-      <small>Compra ${formatCurrency(row.purchaseValue)}</small>
-      <small>CBS ${formatTaxReformRate(row.cbsNominalRate, row.cbsEconomicRate)}</small>
-      <small>IBS ${formatTaxReformRate(row.ibsNominalRate, row.ibsEconomicRate)}</small>
-      <small>Impacto liquido ${formatRatio(row.incrementalTaxRate * 100)}</small>
-      <small>ISS ${formatRatio(row.profile.issRate * 100)}</small>
-      <small>Var. ${formatRatio(row.variation * 100)}</small>
+      <h3>${row.year}</h3>
+      <div class="allocation-forecast-sale"><span>Venda projetada</span><strong>${row.viable ? formatCurrency(row.requiredSaleValue) : 'Inviável'}</strong></div>
+      <dl>
+        <div><dt>Compra</dt><dd>${formatCurrency(row.purchaseValue)}</dd></div>
+        <div><dt>CBS${row.year > 2027 ? ' estimada' : ''}</dt><dd>${formatRatio(row.cbsNominalRate * 100)}</dd></div>
+        <div><dt>IBS${row.year >= 2029 ? ' estimado' : ''}</dt><dd>${formatRatio(row.ibsNominalRate * 100)}</dd></div>
+        <div><dt>ISS do perfil</dt><dd>${formatRatio(row.issRate * 100)}</dd></div>
+        <div><dt>Carga líquida est.</dt><dd>${formatRatio(row.netTaxRate * 100)}</dd></div>
+        <div><dt>Acréscimo fiscal</dt><dd>${formatRatio(row.incrementalTaxRate * 100)}</dd></div>
+        <div><dt>Variação da venda</dt><dd>${row.viable ? formatRatio(row.variation * 100) : '—'}</dd></div>
+      </dl>
     </article>
   `).join('');
 }
@@ -9796,8 +9811,7 @@ async function goBackOneScreen() {
     return;
   }
   if (state.activeView === 'curriculums' && state.curriculumActiveTab === 'detail' && !state.cvReturnContext) {
-    state.curriculumActiveTab = 'list';
-    renderCurriculumTabs();
+    openCurriculumTab('list');
     return;
   }
   const previous = state.navigationHistory.pop();
@@ -13857,14 +13871,14 @@ function bindCurriculumSelection() {
   });
   $('#curriculumTable')?.addEventListener('click', (event) => {
     const selectButton = event.target.closest('[data-select-curriculum-button]');
+    const row = event.target.closest('[data-select-curriculum]');
     if (selectButton) {
-      selectCurriculum(selectButton.dataset.selectCurriculumButton);
+      selectCurriculum(selectButton.dataset.selectCurriculumButton, { row });
       return;
     }
 
     if (event.target.closest('a, button, input, select, textarea')) return;
-    const row = event.target.closest('[data-select-curriculum]');
-    if (row) selectCurriculum(row.dataset.selectCurriculum);
+    if (row) selectCurriculum(row.dataset.selectCurriculum, { row });
   });
 
   $('#editCurriculumButton')?.addEventListener('click', () => {
