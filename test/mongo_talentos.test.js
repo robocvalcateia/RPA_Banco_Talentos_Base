@@ -7,7 +7,7 @@ import {
   evaluateInternalCandidateForFilter,
   evaluateLinkedinCandidateTextForFilter
 } from '../apinfo.js';
-import { __mongoTalentosTest } from '../mongo_talentos.js';
+import { __mongoTalentosTest, searchCurriculumsFromMongo } from '../mongo_talentos.js';
 
 function matchesQuery(doc, query) {
   if (query.$or) return query.$or.some((item) => matchesQuery(doc, item));
@@ -172,6 +172,42 @@ test('busca de curriculo por identificador prioriza id_controle antes de id lega
 
   const doc = await __mongoTalentosTest.findCurriculumDocumentByIdentifier(collection, '1952');
   assert.equal(doc.nome, 'Hernandez Bianch de Aquino');
+});
+
+test('busca por nome lê só os identificadores e carrega os campos da página exibida', async () => {
+  const docs = [
+    { _id: 'a', id_controle: 2010, nome: 'Márcio de QA', skills: 'Oracle' },
+    { _id: 'b', idControle: '2011', name: 'Marcio de Teste', skills: 'Datasul' },
+    { _id: 'c', nome: 'Marcio de Validação', skills: 'Protheus' }
+  ];
+  const queries = [];
+  let identityCursorClosed = false;
+  const collection = {
+    find(query, { projection }) {
+      queries.push({ query, projection });
+      const ids = query._id?.$in;
+      const matches = ids ? docs.filter((doc) => ids.includes(doc._id)).reverse() : docs;
+      const project = (doc) => Object.fromEntries(Object.entries(doc).filter(([key]) => key === '_id' || projection[key]));
+      return {
+        async *[Symbol.asyncIterator]() {
+          for (const doc of matches) yield project(doc);
+        },
+        async close() { identityCursorClosed = true; },
+        async toArray() { return matches.map(project); }
+      };
+    }
+  };
+
+  const page = await searchCurriculumsFromMongo({ name: 'marcio', page: 1, pageSize: 2 }, async () => collection);
+  assert.equal(identityCursorClosed, true);
+  assert.equal(page.hasNext, true);
+  assert.deepEqual(page.items.map(({ id_controle, nome, skills }) => ({ id_controle, nome, skills })), [
+    { id_controle: '2010', nome: 'Márcio de QA', skills: 'Oracle' },
+    { id_controle: '2011', nome: 'Marcio de Teste', skills: 'Datasul' }
+  ]);
+  assert.equal(Object.hasOwn(queries[0].projection, 'skills'), false);
+  assert.equal(Object.hasOwn(queries[0].projection, 'experiencia_profissional'), false);
+  assert.deepEqual(queries[1].query, { _id: { $in: ['a', 'b'] } });
 });
 
 test('candidato selecionado nao usa observacao como experiencia ou conhecimento tecnico', () => {

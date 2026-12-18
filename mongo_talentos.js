@@ -1,5 +1,5 @@
 import { normalizeCurriculum } from './db.js';
-import { curriculumCatalogEntry, pageCurriculums } from './workspace-bootstrap.js';
+import { curriculumCatalogEntry, curriculumListEntry, pageCurriculums } from './workspace-bootstrap.js';
 import { sanitizeUnicodeValue } from './text-utils.js';
 
 let mongoClient = null;
@@ -42,6 +42,7 @@ export const CURRICULUM_BOOTSTRAP_PROJECTION = {
   id_controle: 1,
   idControle: 1,
   nome: 1,
+  name: 1,
   email: 1,
   telefone: 1,
   phone: 1,
@@ -102,8 +103,11 @@ export const CURRICULUM_BOOTSTRAP_PROJECTION = {
   cv_quality_metrics: 1
 };
 
+const CURRICULUM_IDENTITY_FIELDS = ['id', 'id_controle', 'idControle', 'nome', 'name', 'email', 'telefone', 'phone', 'linkedin'];
+const CURRICULUM_IDENTITY_PROJECTION = Object.fromEntries(CURRICULUM_IDENTITY_FIELDS.map((field) => [field, 1]));
+
 const CURRICULUM_CATALOG_PROJECTION = Object.fromEntries([
-  'id', 'id_controle', 'idControle', 'nome', 'name', 'email', 'telefone', 'phone', 'linkedin',
+  ...CURRICULUM_IDENTITY_FIELDS,
   'blackflag', 'blackFlag', 'black_flag', 'blacklist', 'blackList', 'black_list', 'blackflagObservation',
   'blackFlagObservation', 'blackflag_observation', 'blacklistObservation', 'blackListObservation', 'blacklist_observation'
 ].map((field) => [field, 1]));
@@ -217,17 +221,19 @@ function searchableTextFromValue(value, seen = new WeakSet()) {
   return removeTechnicalSearchNoise(value);
 }
 
-export function mongoCandidateToCurriculum(doc = {}, { includeSearchText = true } = {}) {
+function mongoCurriculumIdentifiers(doc) {
   const mongoId = normalizeMongoId(doc._id);
   const idControle = String(doc.id_controle ?? doc.idControle ?? '').trim();
   const id = idControle || (mongoId ? `mongo_${mongoId}` : '');
+  return { id, mongoId, id_controle: idControle || id };
+}
+
+export function mongoCandidateToCurriculum(doc = {}, { includeSearchText = true } = {}) {
   const { _id, ...documentFields } = doc;
 
   return normalizeCurriculum({
     ...documentFields,
-    id,
-    mongoId,
-    id_controle: idControle || id,
+    ...mongoCurriculumIdentifiers(doc),
     nome: doc.nome,
     email: doc.email,
     telefone: doc.telefone,
@@ -278,12 +284,10 @@ export async function getMongoTalentosCollection() {
     return target;
   }
 
-  const [targetCount, legacyCount] = await Promise.all([
-    target.countDocuments({}).catch(() => 0),
-    db.collection(config.legacyCollectionName).countDocuments({}).catch(() => 0)
-  ]);
-
-  return targetCount || !legacyCount ? target : db.collection(config.legacyCollectionName);
+  const options = { projection: { _id: 1 } };
+  if (await target.findOne({}, options)) return target;
+  const legacy = db.collection(config.legacyCollectionName);
+  return await legacy.findOne({}, options) ? legacy : target;
 }
 
 export async function getCurriculumsFromMongo({ all = false } = {}) {
@@ -325,13 +329,49 @@ export async function getCurriculumCatalogFromMongo() {
   return curriculums;
 }
 
-export async function searchCurriculumsFromMongo(filters) {
-  const collection = await getMongoTalentosCollection();
-  const projection = filters.skills
-    ? { ...CURRICULUM_BOOTSTRAP_PROJECTION, texto_integral_original: 1, texto_integral: 1,
-        search_text: 1, texto_pesquisa: 1, cargo_atual: 1, currentTitle: 1 }
-    : CURRICULUM_BOOTSTRAP_PROJECTION;
-  const cursor = collection.find({}, { projection, sort: { _id: 1 }, batchSize: 192 });
+async function searchMongoCurriculumIdentities(collection, filters) {
+  const cursor = collection.find({}, { projection: CURRICULUM_IDENTITY_PROJECTION, sort: { _id: 1 }, batchSize: 192 });
+  async function* readIdentities() {
+    for await (const doc of cursor) {
+      yield {
+        _id: doc._id,
+        ...mongoCurriculumIdentifiers(doc),
+        nome: String(doc.nome ?? doc.name ?? '').trim(),
+        email: String(doc.email ?? '').trim(),
+        telefone: String(doc.telefone ?? doc.phone ?? '').trim(),
+        linkedin: String(doc.linkedin ?? '').trim()
+      };
+    }
+  }
+
+  let page;
+  try {
+    page = await pageCurriculums(readIdentities(), filters, (row) => row._id);
+  } finally {
+    await cursor.close();
+  }
+  if (!page.items.length) return page;
+
+  const docs = await collection.find({ _id: { $in: page.items } }, {
+    projection: CURRICULUM_BOOTSTRAP_PROJECTION,
+    batchSize: 16
+  }).toArray();
+  const byId = new Map(docs.map((doc) => [normalizeMongoId(doc._id), doc]));
+  const items = [];
+  for (const id of page.items) {
+    const doc = byId.get(normalizeMongoId(id));
+    if (doc) items.push(curriculumListEntry(mongoCandidateToCurriculum(doc, { includeSearchText: false })));
+  }
+  return { ...page, items };
+}
+
+export async function searchCurriculumsFromMongo(filters, getCollection = getMongoTalentosCollection) {
+  const collection = await getCollection();
+  if (!filters.skills) return searchMongoCurriculumIdentities(collection, filters);
+
+  const projection = { ...CURRICULUM_BOOTSTRAP_PROJECTION, texto_integral_original: 1, texto_integral: 1,
+    search_text: 1, texto_pesquisa: 1, cargo_atual: 1, currentTitle: 1 };
+  const cursor = collection.find({}, { projection, sort: { _id: 1 }, batchSize: 16 });
   async function* readCurriculums() {
     for await (const doc of cursor) yield mongoCandidateToCurriculum(doc, { includeSearchText: false });
   }
@@ -340,6 +380,21 @@ export async function searchCurriculumsFromMongo(filters) {
   } finally {
     await cursor.close();
   }
+}
+
+export async function listMongoCurriculumDates() {
+  const collection = await getMongoTalentosCollection();
+  const projection = { _id: 1, id_controle: 1, idControle: 1, data_criacao: 1, data_atualizacao: 1, data_origem: 1 };
+  const entries = [];
+  for await (const doc of collection.find({}, { projection, batchSize: 192 })) {
+    entries.push({
+      ...mongoCurriculumIdentifiers(doc),
+      data_criacao: dateToString(doc.data_criacao),
+      data_atualizacao: dateToString(doc.data_atualizacao),
+      data_origem: dateToString(doc.data_origem)
+    });
+  }
+  return entries;
 }
 
 export async function getMongoTalentStats({ totalOnly = false } = {}) {
@@ -650,11 +705,11 @@ async function findCurriculumDocumentByIdentifier(collection, identifier, option
   return null;
 }
 
-export async function getCurriculumFromMongo(identifier) {
+export async function getCurriculumFromMongo(identifier, options) {
   await loadMongoDriver();
   const collection = await getMongoTalentosCollection();
 
-  const doc = await findCurriculumDocumentByIdentifier(collection, identifier);
+  const doc = await findCurriculumDocumentByIdentifier(collection, identifier, options);
   return doc ? mongoCandidateToCurriculum(doc) : null;
 }
 

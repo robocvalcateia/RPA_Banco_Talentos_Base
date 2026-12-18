@@ -208,7 +208,7 @@ const workspaceDataKeys = [
   'rateCards', 'statusReports', 'statusReportMessages', 'candidatePool', 'users'
 ];
 let workspaceGeneration = 0;
-let curriculumDetailRequest = 0;
+let curriculumDetailLoad = null;
 let curriculumOpportunityRequest = 0;
 let inboxStatusGeneration = 0;
 let inboxPollTimer;
@@ -242,7 +242,7 @@ function clearWorkspaceData() {
   state.cvReturnContext = null;
   state.opportunityCandidateSearchResults = [];
   initialRouteApplied = false;
-  curriculumDetailRequest += 1;
+  cancelCurriculumDetailLoad();
 }
 
 function loadWorkspaceView(viewId) {
@@ -4497,33 +4497,62 @@ function readCurriculumDetailForm() {
   };
 }
 
-async function selectCurriculum(curriculumId, { navigate = false, row = null } = {}) {
+function cancelCurriculumDetailLoad() {
+  const previous = curriculumDetailLoad;
+  curriculumDetailLoad = null;
+  previous?.controller.abort();
+}
+
+async function selectCurriculum(curriculumId, { navigate = false, name = '', mongoId = '' } = {}) {
   const id = String(curriculumId || '').trim();
   if (!id) return;
-  const status = row?.querySelector('[data-curriculum-detail-status]');
-  if (status?.textContent) return;
-  if (status) status.textContent = 'Abrindo detalhes…';
-  const request = ++curriculumDetailRequest;
-  const token = session.token;
-  const sourceView = state.activeView;
-  try {
-    const curriculum = await api(`/api/curriculums/${encodeURIComponent(id)}`);
-    if (token !== session.token || request !== curriculumDetailRequest || state.activeView !== sourceView) return;
-    if (navigate && sourceView !== 'curriculums') {
-      state.cvReturnContext = { filterId: state.editing.cvFilterId, scrollY: window.scrollY };
-      state.curriculumSearch = { name: '', skills: '', hasSearched: false, items: [] };
-      await showView('curriculums');
-    }
-    if (token !== session.token || request !== curriculumDetailRequest || state.activeView !== 'curriculums') return;
-    state.curriculumDetail = curriculum;
-    state.selectedCurriculumId = curriculumIdentifier(curriculum);
-    state.curriculumEditing = false;
-    openCurriculumTab('detail', sourceView === 'curriculums' ? window.scrollY : 0);
-  } catch (error) {
-    if (token === session.token && request === curriculumDetailRequest) toast(error.message || 'Currículo não encontrado na base interna.');
-  } finally {
-    if (status) status.textContent = '';
+  const fromList = state.activeView === 'curriculums';
+  const listScrollY = fromList ? window.scrollY : 0;
+  if (!fromList) {
+    if (!navigate) return;
+    state.cvReturnContext = { filterId: state.editing.cvFilterId, scrollY: window.scrollY };
+    state.curriculumSearch = { name: '', skills: '', hasSearched: false, items: [] };
+    void showView('curriculums');
+    if (state.activeView !== 'curriculums') return;
   }
+
+  cancelCurriculumDetailLoad();
+  const load = { id, name, mongoId, controller: new AbortController(), error: '' };
+  curriculumDetailLoad = load;
+  state.curriculumDetail = null;
+  state.selectedCurriculumId = '';
+  state.curriculumEditing = false;
+  openCurriculumTab('detail', listScrollY);
+
+  const exactMongoId = /^[a-f0-9]{24}$/i.test(mongoId);
+  const lookup = exactMongoId ? `mongo_${mongoId}` : id;
+  let timedOut = false;
+  const timeout = window.setTimeout(() => {
+    timedOut = true;
+    load.controller.abort();
+  }, 12000);
+  try {
+    const curriculum = await api(`/api/curriculums/${encodeURIComponent(lookup)}`, {
+      signal: load.controller.signal
+    });
+    if (curriculumDetailLoad !== load) return;
+    const detailId = curriculumIdentifier(curriculum);
+    if (!detailId || (exactMongoId && curriculum.mongoId !== mongoId)) {
+      throw new Error('O sistema devolveu um currículo diferente do selecionado.');
+    }
+    state.curriculumDetail = curriculum;
+    state.selectedCurriculumId = detailId;
+    curriculumDetailLoad = null;
+  } catch (error) {
+    if (curriculumDetailLoad !== load) return;
+    load.error = timedOut
+      ? 'A consulta demorou mais de 12 segundos. Tente novamente.'
+      : error.message || 'Não foi possível abrir o currículo. Tente novamente.';
+  } finally {
+    window.clearTimeout(timeout);
+  }
+  renderCurriculumDetail();
+  if (!load.error) scrollToCurriculumDetails();
 }
 
 function openCurriculumFromLink(curriculumId) {
@@ -4553,24 +4582,29 @@ function keepUpdatedCurriculum(updated, previousId) {
   }
 }
 
+function scrollToCurriculumDetails() {
+  const tabs = $('#curriculumListTabButton');
+  const headerHeight = $('.topbar')?.offsetHeight || 0;
+  if (tabs) {
+    window.scrollTo({ top: tabs.getBoundingClientRect().top + window.scrollY - headerHeight - 12, behavior: 'instant' });
+  }
+  $('#selectedCurriculumName')?.focus({ preventScroll: true });
+}
+
 function openCurriculumTab(tab, listScrollY = window.scrollY) {
-  if (tab === 'detail' && !selectedCurriculum()) {
+  if (tab === 'detail' && !selectedCurriculum() && !curriculumDetailLoad) {
     toast('Selecione um candidato antes de abrir os detalhes.');
     return;
   }
 
   const previousTab = state.curriculumActiveTab;
   if (tab === 'detail' && previousTab === 'list') state.curriculumListScrollY = listScrollY;
+  if (tab === 'list') cancelCurriculumDetailLoad();
   state.curriculumActiveTab = tab;
   renderCurriculums();
 
   if (tab === 'detail') {
-    const tabs = $('#curriculumListTabButton');
-    const headerHeight = $('.topbar')?.offsetHeight || 0;
-    if (tabs) {
-      window.scrollTo({ top: tabs.getBoundingClientRect().top + window.scrollY - headerHeight - 12, behavior: 'instant' });
-    }
-    $('#selectedCurriculumName')?.focus({ preventScroll: true });
+    scrollToCurriculumDetails();
   } else if (previousTab === 'detail') {
     window.scrollTo({ top: state.curriculumListScrollY, behavior: 'instant' });
   }
@@ -4579,14 +4613,14 @@ function openCurriculumTab(tab, listScrollY = window.scrollY) {
 function renderCurriculumTabs() {
   const listButton = $('#curriculumListTabButton');
   const detailButton = $('#curriculumDetailTabButton');
-  const hasSelected = Boolean(selectedCurriculum());
+  const hasDetail = Boolean(selectedCurriculum() || curriculumDetailLoad);
 
   if (listButton) {
     listButton.classList.toggle('active', state.curriculumActiveTab === 'list');
   }
 
   if (detailButton) {
-    detailButton.disabled = !hasSelected;
+    detailButton.disabled = !hasDetail;
     detailButton.classList.toggle('active', state.curriculumActiveTab === 'detail');
   }
 
@@ -4594,27 +4628,37 @@ function renderCurriculumTabs() {
   if (listPanel) {
     listPanel.classList.toggle('hidden', state.curriculumActiveTab !== 'list');
   }
-  $('#curriculumDetailPanel')?.classList.toggle('hidden', state.curriculumActiveTab !== 'detail' || !hasSelected);
+  $('#curriculumDetailPanel')?.classList.toggle('hidden', state.curriculumActiveTab !== 'detail' || !hasDetail);
 }
 
 function renderCurriculumDetail() {
+  if (state.curriculumActiveTab !== 'detail') return;
   const curriculum = selectedCurriculum();
-  if (!curriculum || state.curriculumActiveTab !== 'detail') return;
+  const load = curriculumDetailLoad;
+  const notice = $('#curriculumDetailLoadNotice');
+  notice.hidden = Boolean(curriculum);
+  $('#curriculumDetailLoadStatus').textContent = curriculum ? '' : (load?.error || 'Carregando currículo…');
+  $('#retryCurriculumDetailButton').hidden = !load?.error;
+  $('#curriculumDetailActions').hidden = !curriculum;
+  $('#curriculumDetailForm').hidden = !curriculum;
+
   const returnButton = $('#returnToCvResultsButton');
   if (returnButton) returnButton.hidden = !state.cvReturnContext;
   const selectedNameElement = $('#selectedCurriculumName');
-  if (selectedNameElement) {
-    selectedNameElement.textContent = curriculum.nome || 'Candidato sem nome';
-    selectedNameElement.classList.toggle('blackflag-name', isCurriculumBlacklisted(curriculum));
-  }
-  $('#selectedCurriculumId').textContent = curriculum.id_controle || curriculum.id || curriculum.mongoId || '';
   const blacklisted = isCurriculumBlacklisted(curriculum);
+  if (selectedNameElement) {
+    selectedNameElement.textContent = curriculum ? (curriculum.nome || 'Candidato sem nome') : (load?.name || 'Detalhes do candidato');
+    selectedNameElement.classList.toggle('blackflag-name', blacklisted);
+  }
+  $('#selectedCurriculumId').textContent = curriculumIdentifier(curriculum);
   const banner = $('#curriculumBlacklistBanner');
   if (banner) {
-    const observation = curriculumBlacklistObservation(curriculum) || curriculum.observacoes_entrevista || 'Candidato marcado em Black Flag.';
-    banner.textContent = blacklisted ? `BLACK FLAG: ${observation}` : '';
+    banner.textContent = blacklisted
+      ? `BLACK FLAG: ${curriculumBlacklistObservation(curriculum) || curriculum.observacoes_entrevista || 'Candidato marcado em Black Flag.'}`
+      : '';
     banner.classList.toggle('hidden', !blacklisted);
   }
+  if (!curriculum) return;
 
   const blacklistButton = $('#blacklistCurriculumButton');
   if (blacklistButton) {
@@ -5237,7 +5281,9 @@ function renderCurriculums() {
   const searchStatus = $('#curriculumSearchStatus');
 
   if (searchStatus) {
-    if (search.hasSearched) {
+    if (search.error) {
+      searchStatus.textContent = search.error;
+    } else if (search.hasSearched) {
       if (curriculums.length) {
         searchStatus.textContent = `Página ${search.page} · ${curriculums.length} talento(s) exibido(s).`;
       } else {
@@ -5256,7 +5302,7 @@ function renderCurriculums() {
     $('#curriculumPreviousPage').disabled = search.page <= 1;
     $('#curriculumNextPage').disabled = !search.hasNext;
   }
-  if (!state.selectedCurriculumId && state.curriculumActiveTab === 'detail') {
+  if (!state.selectedCurriculumId && !curriculumDetailLoad && state.curriculumActiveTab === 'detail') {
     state.curriculumActiveTab = 'list';
   }
 
@@ -5276,10 +5322,11 @@ const curriculumRows = curriculums
     const ultimoEmprego = obterUltimoEmpregoComDatas(curriculum);
 
     return `
-      <tr class="${isSelected ? 'selected-row' : ''}" data-select-curriculum="${escapeHtml(id)}">
+      <tr class="${isSelected ? 'selected-row' : ''}" data-select-curriculum="${escapeHtml(id)}" data-curriculum-mongo-id="${escapeHtml(curriculum.mongoId || '')}">
         <td>
-          <strong class="${isCurriculumBlacklisted(curriculum) ? 'blackflag-name' : ''}">${highlightSearchTerms(curriculum.nome || '-', highlightQuery)}</strong>
-          <span class="search-inline-status running" data-curriculum-detail-status role="status"></span>
+          <button type="button" class="link-action" data-select-curriculum-button>
+            <strong class="${isCurriculumBlacklisted(curriculum) ? 'blackflag-name' : ''}">${highlightSearchTerms(curriculum.nome || '-', highlightQuery)}</strong>
+          </button>
         </td>
 
         <td class="talent-long-text">
@@ -5297,7 +5344,7 @@ const curriculumRows = curriculums
 
 $('#curriculumTable').innerHTML = curriculumRows || `
   <tr>
-    <td colspan="3">${state.curriculumSearch.hasSearched ? 'Nenhum talento encontrado para os filtros informados.' : 'Informe um filtro para consultar talentos.'}</td>
+    <td colspan="3">${search.error ? 'Resultados indisponíveis.' : search.hasSearched ? 'Nenhum talento encontrado para os filtros informados.' : 'Informe um filtro para consultar talentos.'}</td>
   </tr>
 `;
 
@@ -9760,6 +9807,11 @@ function showView(viewId, options = {}) {
   }
   const changingScreen = state.activeView !== viewId || (options.panel && options.panel !== workspacePanel(viewId));
   if (!options.skipHistory && changingScreen) rememberWorkspaceScreen();
+  if (state.activeView === 'curriculums' && viewId !== 'curriculums' && curriculumDetailLoad) {
+    cancelCurriculumDetailLoad();
+    state.curriculumActiveTab = 'list';
+    renderCurriculumTabs();
+  }
   if (options.panel) {
     if (viewId === 'forms') state.activeFormsPanel = options.panel;
     if (viewId === 'billingReport') state.activeBillingReportPanel = options.panel;
@@ -13638,7 +13690,7 @@ function bindCurriculumSearch() {
   const next = $('#curriculumNextPage');
   const search = async (page = 1, filters = null) => {
     if (button?.disabled) return;
-    curriculumDetailRequest += 1;
+    cancelCurriculumDetailLoad();
     state.curriculumActiveTab = 'list';
     renderCurriculumTabs();
     const name = filters?.name ?? $('#curriculumSearchName')?.value.trim() ?? '';
@@ -13657,7 +13709,12 @@ function bindCurriculumSearch() {
       const result = await api(`/api/curriculums?${query}`);
       if (session.token === token) state.curriculumSearch = { name, skills, hasSearched: true, ...result };
     } catch (error) {
-      if (session.token === token) toast(error.message || 'Não foi possível pesquisar os currículos.');
+      if (session.token === token) {
+        state.curriculumSearch = {
+          name, skills, hasSearched: true, items: [], page: 1, hasNext: false,
+          error: error.message || 'Não foi possível pesquisar os currículos.'
+        };
+      }
     } finally {
       restoreSubmitButton(button, original || 'Pesquisar');
       if (session.token === token) renderCurriculums();
@@ -13847,6 +13904,10 @@ function bindCurriculumSelection() {
   $('#curriculumDetailTabButton')?.addEventListener('click', () => {
     openCurriculumTab('detail');
   });
+  $('#retryCurriculumDetailButton')?.addEventListener('click', () => {
+    const load = curriculumDetailLoad;
+    if (load?.error) void selectCurriculum(load.id, { name: load.name, mongoId: load.mongoId });
+  });
   $('#curriculumWhatsappButton')?.addEventListener('click', () => {
     const curriculum = selectedCurriculum();
     const url = curriculumWhatsappUrl(curriculum);
@@ -13870,15 +13931,13 @@ function bindCurriculumSelection() {
     window.setTimeout(() => window.scrollTo({ top: context.scrollY || $('#cvSearchResultsPanel')?.offsetTop || 0, behavior: 'smooth' }), 0);
   });
   $('#curriculumTable')?.addEventListener('click', (event) => {
-    const selectButton = event.target.closest('[data-select-curriculum-button]');
     const row = event.target.closest('[data-select-curriculum]');
-    if (selectButton) {
-      selectCurriculum(selectButton.dataset.selectCurriculumButton, { row });
-      return;
-    }
-
-    if (event.target.closest('a, button, input, select, textarea')) return;
-    if (row) selectCurriculum(row.dataset.selectCurriculum, { row });
+    const control = event.target.closest('a, button, input, select, textarea');
+    if (!row || (control && !control.matches('[data-select-curriculum-button]'))) return;
+    void selectCurriculum(row.dataset.selectCurriculum, {
+      name: row.querySelector('[data-select-curriculum-button]')?.textContent.trim(),
+      mongoId: row.dataset.curriculumMongoId
+    });
   });
 
   $('#editCurriculumButton')?.addEventListener('click', () => {

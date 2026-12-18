@@ -107,7 +107,7 @@ export function curriculumListEntry(curriculum) {
   return summary;
 }
 
-export async function pageCurriculums(rows, { name = '', skills = '', page = 1, pageSize = 25 } = {}) {
+export async function pageCurriculums(rows, { name = '', skills = '', page = 1, pageSize = 25 } = {}, project = curriculumListEntry) {
   const matches = curriculumSearchMatcher(name, skills);
   const items = [];
   let remaining = (page - 1) * pageSize;
@@ -118,7 +118,7 @@ export async function pageCurriculums(rows, { name = '', skills = '', page = 1, 
       continue;
     }
     if (items.length === pageSize) return { items, page, hasNext: true };
-    items.push(curriculumListEntry(curriculum));
+    items.push(project(curriculum));
   }
   return { items, page, hasNext: false };
 }

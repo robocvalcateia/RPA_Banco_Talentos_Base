@@ -272,6 +272,7 @@ import {
   statusReportDraftRequestLimit
 } from './status-report-drafts.js';
 import {
+  CURRICULUM_BOOTSTRAP_PROJECTION,
   createCurriculumInMongo,
   deleteCurriculumFromMongo,
   getCurriculumCatalogFromMongo,
@@ -280,6 +281,7 @@ import {
   getOriginalCurriculumFileFromMongo,
   getMongoTalentStats,
   isMongoTalentosConfigured,
+  listMongoCurriculumDates,
   renameLegacyCurriculumsCollection,
   searchCurriculumsFromMongo,
   syncLegacyCandidatesIntoCurriculums,
@@ -515,32 +517,18 @@ async function triggerNewCurriculumFitAlert(curriculum) {
   });
 }
 
-function curriculumLookupKeys(curriculum = {}) {
-  return [
-    curriculum.id_controle,
-    curriculum.id,
-    curriculum.mongoId,
-    curriculum.legacy_candidato_id,
-    curriculum.legacy_id_controle
-  ].map(value => String(value || '').trim()).filter(Boolean);
-}
-
-function triggerNewCurriculumFitAlerts(curriculumIds = [], curriculumPool = null) {
-  const next = candidateFitAlertWork.then(() => processNewCurriculumFitAlerts(curriculumIds, curriculumPool));
+function triggerNewCurriculumFitAlerts(curriculumIds = [], readCurriculum = getCurriculumFromMongo) {
+  const next = candidateFitAlertWork.then(() => processNewCurriculumFitAlerts(curriculumIds, readCurriculum));
   candidateFitAlertWork = next.catch(() => {});
   return next;
 }
 
-async function processNewCurriculumFitAlerts(curriculumIds, curriculumPool) {
+async function processNewCurriculumFitAlerts(curriculumIds, readCurriculum) {
   const uniqueIds = [...new Set(curriculumIds.map(value => String(value || '').trim()).filter(Boolean))];
   if (!uniqueIds.length) return [];
   const smtp = getSmtpConfigFromEnv();
   if (!smtp.host || !smtp.user || !smtp.password || !smtp.from) {
     return uniqueIds.map(identifier => ({ identifier, status: 'smtp_not_configured', sent: false, matches: [] }));
-  }
-  const curriculumByIdentifier = new Map();
-  for (const curriculum of curriculumPool || []) {
-    for (const key of curriculumLookupKeys(curriculum)) curriculumByIdentifier.set(key, curriculum);
   }
   const [{ opportunities }, emailLogs] = await Promise.all([
     readDatabaseCollections(['opportunities']),
@@ -548,7 +536,7 @@ async function processNewCurriculumFitAlerts(curriculumIds, curriculumPool) {
   ]);
   const results = [];
   for (const identifier of uniqueIds) {
-    const curriculum = curriculumByIdentifier.get(identifier) || await getCurriculumFromMongo(identifier).catch(() => null);
+    const curriculum = await readCurriculum(identifier).catch(() => null);
     if (!curriculum) {
       results.push({ identifier, status: 'not_found', sent: false, matches: [] });
       continue;
@@ -639,9 +627,14 @@ function startCandidateFitReconciliation(since, historicalReview = false) {
         candidateFitReconciliation.status = 'finished';
         return;
       }
-      const mongoResponse = await getCurriculumsFromMongo({ all: true });
-      const identifiers = recentCurriculumIds(mongoResponse.curriculums || [], since);
-      const results = await triggerNewCurriculumFitAlerts(identifiers, mongoResponse.curriculums || []);
+      const dates = await listMongoCurriculumDates();
+      const identifiers = recentCurriculumIds(dates, since);
+      const mongoIds = new Map(dates.map((curriculum) => [curriculum.id_controle, curriculum.mongoId]));
+      const results = await triggerNewCurriculumFitAlerts(identifiers, (id) => {
+        const mongoId = mongoIds.get(id);
+        const lookup = /^[a-f0-9]{24}$/i.test(mongoId) ? `mongo_${mongoId}` : id;
+        return getCurriculumFromMongo(lookup, { projection: CURRICULUM_BOOTSTRAP_PROJECTION });
+      });
       candidateFitReconciliation.result = {
         since,
         evaluated: identifiers.length,

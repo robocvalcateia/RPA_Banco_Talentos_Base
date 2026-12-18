@@ -1287,7 +1287,12 @@
             <span id="selectedCurriculumId"></span>
           </div>
 
-          <div class="detail-actions">
+          <div id="curriculumDetailLoadNotice" hidden>
+            <p class="helper-text" id="curriculumDetailLoadStatus" role="status"></p>
+            <button class="primary-action" id="retryCurriculumDetailButton" type="button" hidden>Tentar novamente</button>
+          </div>
+
+          <div class="detail-actions" id="curriculumDetailActions">
             <button class="secondary-action" id="returnToCvResultsButton" type="button" hidden>Voltar aos resultados da busca</button>
             <button class="primary-action" id="selectCurriculumCandidateButton" type="button">Selecionar candidato</button>
             <button class="primary-action" id="editCurriculumButton" type="button">Editar</button>
@@ -2145,6 +2150,6 @@
     <script src="/email-logs.js?v=20260925-email-log"></script>
     <script src="/opportunity-intake.js?v=20261004"></script>
     <script src="/allocated-monthly.js?v=20261209-fechamento-mensal"></script>
-    <script src="/app.js?v=20261217-talentos-reforma"></script>
+    <script src="/app.js?v=20261218-abertura-talentos"></script>
   </body>
 </html>
