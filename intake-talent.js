@@ -19,17 +19,24 @@ export function createIntakeTalentReader({getCollection=getMongoTalentosCollecti
     async searchCandidates(fields) {
       const cursor=(await getCollection()).find({},{projection:CURRICULUM_BOOTSTRAP_PROJECTION}).batchSize(100);
       const candidates=[],seen=new Set();let totalEvaluated=0;
+      const byRank=(a,b)=>Number(b.location.allowed)-Number(a.location.allowed)||b.rankingScore-a.rankingScore||a.name.localeCompare(b.name,'pt-BR');
       for await (const row of cursor) {
         totalEvaluated++;
         const cv=convert(row),id=String(cv.id_controle||cv.id||'');
-        if (!seen.has(id)) {seen.add(id);candidates.push(...matchIntakeCandidates([cv],fields));}
+        if (!seen.has(id)) {
+          seen.add(id);
+          for (const candidate of matchIntakeCandidates([cv],fields)) {
+            candidates.push({ ...candidate, cvText: String(candidate.cvText || '').slice(0,20000) });
+          }
+        }
+        if (candidates.length >= 100) {
+          candidates.sort(byRank);
+          candidates.length=50;
+        }
         if (totalEvaluated%250===0) await new Promise(resolve=>setImmediate(resolve));
       }
-      candidates.sort((a,b)=>Number(b.location.allowed)-Number(a.location.allowed)||b.rankingScore-a.rankingScore||a.name.localeCompare(b.name,'pt-BR'));
-      return {candidates:candidates.slice(0,50).map(candidate=>({
-        ...candidate,
-        cvText:String(candidate.cvText || '').slice(0,20000)
-      })),totalEvaluated};
+      candidates.sort(byRank);
+      return {candidates:candidates.slice(0,50),totalEvaluated};
     }
   };
 }

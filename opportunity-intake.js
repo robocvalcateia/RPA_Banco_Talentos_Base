@@ -10,6 +10,8 @@ const DTT_INBOX_INTERVAL_MS = 15 * 60 * 1000;
 const DTT_REMINDER_INTERVAL_MS = 6 * 60 * 60 * 1000;
 import { normalizeSelectedCandidate, normalizeCandidateMovement } from './db.js';
 
+const runtimeScope = { collections: ['intakeRuntime'], skipSearchResults: true };
+
 const norm = value => String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
 const hash = value => createHash('sha256').update(value).digest('hex');
 const fail = (message, statusCode = 422) => { throw Object.assign(new Error(message), { statusCode }); };
@@ -225,7 +227,7 @@ export function createIntakeStore(file, { baseUrl = 'http://127.0.0.1:3010', ada
         let runtime=db.intakeRuntime.find(r=>r.id==='hourly');
         if(!runtime){runtime={id:'hourly',checkpoint:now,activatedAt:now};db.intakeRuntime.push(runtime);}
         Object.assign(runtime,{enabled:true,activatedBy:user.id});return runtime;
-      });
+      }, { collections: ['clients', 'users', 'intakeRuntime'], skipSearchResults: true });
     },
     schedulerStatus() { return adapter?.readRuntime ? adapter.readRuntime() : read().then(db => (db.intakeRuntime || []).find(r => r.id === 'hourly') || null); },
     scheduleCycle(user, lookbackDays=45, force=false) {
@@ -242,7 +244,7 @@ export function createIntakeStore(file, { baseUrl = 'http://127.0.0.1:3010', ada
         runtime.activatedAt=rewindTo;
         delete runtime.lastStartedAt;
         return runtime;
-      });
+      }, runtimeScope);
     },
     retryFailedCycle() {
       return transaction(db => {
@@ -250,7 +252,7 @@ export function createIntakeStore(file, { baseUrl = 'http://127.0.0.1:3010', ada
         if(!runtime?.enabled || runtime.status!=='error') fail('Somente uma execução encerrada com erro pode ser retomada.',409);
         runtime.status='retry_scheduled';runtime.leaseUntil=null;delete runtime.lastStartedAt;
         return runtime;
-      });
+      }, runtimeScope);
     },
     claimCycle(now, owner, startAt) {
       return transaction(db => {
@@ -260,7 +262,7 @@ export function createIntakeStore(file, { baseUrl = 'http://127.0.0.1:3010', ada
         if ((runtime.leaseUntil && Date.parse(runtime.leaseUntil) > Date.parse(now)) || (runtime.lastStartedAt && Date.parse(now) - Date.parse(runtime.lastStartedAt) < DTT_INBOX_INTERVAL_MS)) return null;
         Object.assign(runtime, { owner, lastStartedAt: now, leaseUntil: new Date(Date.parse(now) + 10 * 60000).toISOString(), status: 'running' });
         return { ...runtime };
-      });
+      }, runtimeScope);
     },
     finishCycle(owner, now, checkpoint, error = '') {
       return transaction(db => {
@@ -268,7 +270,7 @@ export function createIntakeStore(file, { baseUrl = 'http://127.0.0.1:3010', ada
         if (!runtime) return;
         if (checkpoint) runtime.checkpoint = checkpoint;
         Object.assign(runtime, { status: error ? 'error' : 'finished', lastFinishedAt: now, error, leaseUntil: now });
-      });
+      }, runtimeScope);
     },
     claimReminder(draftId, to, now, owner, refreshRevision, manualReason = '') {
       return transaction(db => {
@@ -288,7 +290,7 @@ export function createIntakeStore(file, { baseUrl = 'http://127.0.0.1:3010', ada
         const entry = { id: randomUUID(), draftId, to, owner, refreshRevision, manualReason, type: 'dtt_opportunity_review', attempt: true, status: 'sending', createdAt: now, sentAt: null, link: reviewLink(draftId), opportunityName: draft.fields.requestId || draft.fields.profile, opportunityCode: requestNumber(draft.fields.requestId), simulated };
         db.intakeNotifications.push(entry);
         return { ...entry, subject: `Alcateia | Revisão pendente DTT: ${entry.opportunityName}`, text: `Uma oportunidade DTT aguarda confirmação do Gerson ou do Bruno:\n${entry.opportunityName}\n\nConfira os dados e os candidatos já pesquisados:\n${entry.link}\n\nO acesso exige login. Os avisos são enviados a Gerson, Bruno, Emerson Viana e Luiz Cesar a cada 6 horas e encerrados imediatamente quando Gerson ou Bruno confirmar e salvar a oportunidade, ou quando a solicitação for cancelada.` };
-      });
+      }, { draftId, collections: ['opportunityIntakes', 'opportunities', 'intakeNotifications'], skipSearchResults: true });
     },
     finishReminder(id, owner, status, now, error = '') {
       return transaction(db => {
@@ -296,14 +298,14 @@ export function createIntakeStore(file, { baseUrl = 'http://127.0.0.1:3010', ada
         if (!entry) fail('Tentativa de envio não encontrada.');
         Object.assign(entry, { status, sentAt: status === 'sent' ? now : null, finishedAt: now, error });
         return entry;
-      });
+      }, { collections: ['intakeNotifications'], notificationFilter: { id }, skipSearchResults: true });
     },
     claimUpdateNotifications(owner, now) {
       return transaction(db => {
         const rows = (db.intakeNotifications || []).filter(entry => entry.type === 'dtt_opportunity_updated' && ['queued', 'failed'].includes(entry.status)).slice(0, 20);
         for (const entry of rows) Object.assign(entry, { status: 'sending', owner, lastAttemptAt: now });
         return rows.map(entry => ({ ...entry }));
-      });
+      }, { collections: ['intakeNotifications'], notificationFilter: { type: 'dtt_opportunity_updated', status: { $in: ['queued', 'failed'] } }, skipSearchResults: true });
     },
     upgradePending() {
       return transaction(async db => {
@@ -334,6 +336,18 @@ export function createIntakeStore(file, { baseUrl = 'http://127.0.0.1:3010', ada
       });
     },
     async list() { await queue; const db = adapter?.readSummary ? await adapter.readSummary() : await read(); return (db.opportunityIntakes || []).map(({ search, ...draft }) => ({ ...draft, searchReady: !!search, reviewLink: reviewLink(draft.id) })); },
+    async pendingReminderIds() {
+      await queue;
+      const drafts = adapter?.readPendingReminders
+        ? await adapter.readPendingReminders()
+        : (await read()).opportunityIntakes || [];
+      return drafts.filter(draft => draft.status === 'pending' && draft.receivedAt).map(draft => draft.id);
+    },
+    async reminderDraft(id) {
+      await queue;
+      if (adapter?.readReminderDraft) return adapter.readReminderDraft(id);
+      return (await read()).opportunityIntakes?.find(draft => draft.id === id);
+    },
     async get(id) { await queue; const db = await read(id); db.opportunityIntakes ||= []; return view(db, find(db, id)); },
     async notifications() { await queue; const db = await read(); return db.intakeNotifications || []; },
     async receive(email, user) {
@@ -367,28 +381,32 @@ export function createIntakeStore(file, { baseUrl = 'http://127.0.0.1:3010', ada
           if(!simulated) for(const n of db.intakeNotifications.filter(n=>n.draftId===draft.id)) n.text=n.text.replace('\n\nPRÉVIA LOCAL — mensagem não enviada.','');
         }
         return { ...view(db, draft), duplicate: result.duplicate, changed: result.changed || false, updateChanges: result.updateChanges || [], notifications: db.intakeNotifications.filter(n => n.draftId === draft.id), simulated };
-      });
+      }, { draftId: result.draft.id, collections: ['opportunityIntakes', 'opportunities', 'intakeNotifications'] });
     },
     async create(email, user) {
       const extracted=extractIntake(email), fields=cleanIntakeFields(extracted);
       const key=emailKey(email), bodyHash=fingerprint(email);
+      const matchesEmail = (draft, clientId) => draft.clientId === clientId && (
+        (email.messageId && draft.emailKey === key) ||
+        (fields.requestId && requestNumber(draft.fields.requestId) === requestNumber(fields.requestId)) ||
+        ((!fields.requestId || !draft.fields.requestId) && (draft.emailKey === key || draft.bodyHash === bodyHash))
+      );
       let prepared;
+      let searchDraftId;
       if (adapter?.searchCandidates) {
-        const snapshot = await read();
-        const existing = (snapshot.opportunityIntakes || []).find(d => (email.messageId && d.emailKey === emailKey(email)) || (fields.requestId && requestNumber(d.fields.requestId) === requestNumber(fields.requestId)));
+        const snapshot = adapter.readForReceipt ? await adapter.readForReceipt() : await read();
+        const { id: clientId } = dttClient(snapshot);
+        const existing = (snapshot.opportunityIntakes || []).find(draft => matchesEmail(draft, clientId));
+        searchDraftId = existing?.id || '';
         // Search before starting the Mongo transaction; deduplication is checked again inside.
-        if (!existing && !duplicateOpportunity(snapshot, {clientId:dttClient(snapshot).id,emailKey:key,bodyHash}, fields)) prepared = await adapter.searchCandidates(fields);
+        if (!existing && !duplicateOpportunity(snapshot, {clientId,emailKey:key,bodyHash}, fields)) prepared = await adapter.searchCandidates(fields);
       }
       return transaction(async db => {
         if (norm(email.mailbox) !== 'gerson@alcateiaconsulting.com.br' || !/^pool[^@]*@deloitte\.com(?:\.br)?$/i.test(String(email.sender || '').trim())) fail('Caixa ou remetente fora da regra DTT.');
         if (email.subject && !/solicitacao de cotacao[\s\S]*\bvaga\b/i.test(norm(email.subject))) fail('Assunto fora da regra de solicitação de cotação com identificação da vaga.');
         if (!String(email.body || '').trim() || String(email.body).length > 100000) fail('Informe o corpo do e-mail (até 100 mil caracteres).');
         const client = dttClient(db);
-        const existing = db.opportunityIntakes.find(d => d.clientId === client.id && (
-          (email.messageId && d.emailKey === key) ||
-          (fields.requestId && requestNumber(d.fields.requestId) === requestNumber(fields.requestId)) ||
-          ((!fields.requestId || !d.fields.requestId) && (d.emailKey === key || d.bodyHash === bodyHash))
-        ));
+        const existing = db.opportunityIntakes.find(draft => matchesEmail(draft, client.id));
         if (existing) {
           const contentChanged = existing.bodyHash !== bodyHash;
           if (!contentChanged || existing.status !== 'confirmed') return { draft: existing, duplicate: true, changed: contentChanged, warnings: intakeWarnings(existing.fields) };
@@ -425,7 +443,7 @@ export function createIntakeStore(file, { baseUrl = 'http://127.0.0.1:3010', ada
         if (draft.status === 'pending') await prepareSearch(db, draft, prepared);
         db.opportunityIntakes.push(draft);
         return { draft, duplicate: !!duplicate, warnings: intakeWarnings(fields) };
-      });
+      }, { collections: ['clients', 'opportunities', 'opportunityIntakes', 'intakeNotifications'], searchDraftId });
     },
     async refreshSearch(id, revision, user, historicalSearch) {
       await queue;

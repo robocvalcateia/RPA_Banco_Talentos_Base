@@ -49,15 +49,16 @@ export function createHourlyIntake({ store, getToken, send, log, fetchMessages =
       return { sent, errors };
     },
     async notify(draftId, refreshRevision, started=now(), owner=randomUUID(), manualReason='') {
-      const draft=(await store.get(draftId)).draft;
       const errors=[]; let sent=0;
+      const draft=await store.reminderDraft(draftId);
+      if (draft?.status!=='pending') return { sent, errors };
       for(const recipient of DTT_REVIEWERS) {
             const attempt=await store.claimReminder(draft.id,recipient.email,started,owner,refreshRevision,manualReason);
             if (!attempt) continue;
             let status='failed',error='';
             try {
               // Recheck immediately before dispatch: a different reviewer may have completed it.
-              if ((await store.get(draft.id)).draft.status !== 'pending') status='cancelled';
+              if ((await store.reminderDraft(draft.id))?.status !== 'pending') status='cancelled';
               else if (simulated) status='simulated';
               else { await send({to:attempt.to,subject:attempt.subject,text:attempt.text}); status='sent';sent++; }
             } catch(e) { error='Falha no transporte de e-mail; consultar configuração e disponibilidade.'; errors.push(error); }
@@ -87,12 +88,9 @@ export function createHourlyIntake({ store, getToken, send, log, fetchMessages =
           }
           checkpoint=started;
         } catch(error) { errors.push(error.message); }
-        for (const draft of (await store.list()).filter(d=>d.status==='pending' && d.receivedAt)) {
-          for (const recipient of DTT_REVIEWERS) {
-            const dispatched = await this.notify(draft.id, undefined, started, owner);
-            sent += dispatched.sent; errors.push(...dispatched.errors);
-            break; // notify handles all configured recipients
-          }
+        for (const draftId of await store.pendingReminderIds()) {
+          const dispatched = await this.notify(draftId, undefined, started, owner);
+          sent += dispatched.sent; errors.push(...dispatched.errors);
         }
         const updated = await this.notifyUpdates(started, owner);
         sent += updated.sent; errors.push(...updated.errors);

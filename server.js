@@ -26,7 +26,12 @@ const dttHourly = createHourlyIntake({ store:intakeStore, getToken:getGraphAcces
   await sendMail({...smtp,...message});
 },log:writeEmailLog,simulated:!productionIntake });
 async function runDttHourlyIfEnabled() {
-  if(productionIntake && (await intakeStore.schedulerStatus())?.enabled) return dttHourly.run();
+  if (!productionIntake || !(await intakeStore.schedulerStatus())?.enabled) return;
+  const result = await dttHourly.run();
+  if (!result.skipped) {
+    console.log(`[dtt-hourly] Ciclo concluido, recebidas=${result.received}, avisos=${result.sent}, erros=${result.errors.length}.`);
+  }
+  return result;
 }
 
 async function notifyDttOpportunityCreated(result, user) {
