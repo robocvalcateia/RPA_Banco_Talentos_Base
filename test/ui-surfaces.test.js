@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 
 test('dialogos abrem pelo fluxo maximizado padronizado', () => {
   const appSource = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
@@ -60,8 +61,66 @@ test('dashboard e faturamento expõem gross margin e exportação completa', () 
   assert.match(appSource, /yTicks: \[15, 20, 25, 30, 35, 40, 45\]/);
   assert.match(appSource, /formatMonthShortLabel/);
   assert.match(appSource, /showPointLabels: true/);
-  assert.match(appSource, /String\(item\.monthYear\)\.startsWith\(`\$\{currentYear\}-`\)/);
   assert.match(appSource, /downloadCsv\('faturamento', faturamentoCsvRows\(state\.faturamento\)\)/);
+});
+
+test('dashboard navega pelos meses futuros de faturamento e gross margin', () => {
+  const appSource = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const year = new Date().getFullYear();
+  const past = `${year - 1}-12`;
+  const current = Array.from({ length: 12 }, (_, index) => `${year}-${String(index + 1).padStart(2, '0')}`);
+  const future = Array.from({ length: 6 }, (_, index) => `${year + 1}-0${index + 1}`);
+  const state = {
+    faturamento: [...[past, ...current].map(monthYear => ({ monthYear, forecast: 900, realized: 800, grossMargin: 30 })),
+      ...future.map(monthYear => ({ monthYear, forecast: 1100, realized: 0, result: 100, grossMargin: 0 }))].reverse(),
+    faturamentoChartOffset: null,
+    grossMarginChartOffset: null
+  };
+  const elements = new Map();
+  const element = (selector) => {
+    if (!elements.has(selector)) elements.set(selector, { setAttribute() {}, removeAttribute() {} });
+    return elements.get(selector);
+  };
+  const start = appSource.indexOf('function dashboardFaturamentoRows()');
+  const end = appSource.indexOf('function renderMetrics()', start);
+  const { renderFaturamentoChart, renderGrossMarginChart } = runInNewContext(
+    appSource.slice(start, end) + '\n({ renderFaturamentoChart, renderGrossMarginChart })',
+    {
+      state, window: { innerWidth: 1800 }, $: element, escapeHtml: String,
+      FATURAMENTO_DASHBOARD_CHART_SERIES: [
+        { key: 'forecast', label: 'Previsto', color: '#ff8000' },
+        { key: 'realized', label: 'Realizado', color: '#008000' }
+      ],
+      GROSS_MARGIN_DASHBOARD_CHART_SERIES: [{ key: 'grossMargin', label: 'Gross Margin', color: '#00b894' }]
+    }
+  );
+  const yearLabel = String(year).slice(-2);
+  const nextYearLabel = String(year + 1).slice(-2);
+  const revenueRange = element('#faturamentoDashboardChartRange');
+  const marginRange = element('#grossMarginDashboardChartRange');
+  const revenueScroll = element('#faturamentoDashboardChartScroll');
+  const marginScroll = element('#grossMarginDashboardChartScroll');
+
+  renderFaturamentoChart();
+  renderGrossMarginChart();
+  assert.equal(revenueRange.textContent, `jan/${yearLabel} a dez/${yearLabel}`);
+  assert.equal(marginRange.textContent, revenueRange.textContent);
+  for (const scroll of [revenueScroll, marginScroll]) {
+    assert.equal(scroll.disabled, false);
+    assert.equal(scroll.value, '1');
+    assert.equal(scroll.max, '7');
+  }
+
+  state.faturamentoChartOffset = Number(revenueScroll.max);
+  renderFaturamentoChart();
+  assert.equal(revenueRange.textContent, `jul/${yearLabel} a jun/${nextYearLabel}`);
+  assert.match(element('#faturamentoDashboardChart').innerHTML, />1,1M<\/text>/);
+  assert.equal(marginRange.textContent, `jan/${yearLabel} a dez/${yearLabel}`);
+
+  state.grossMarginChartOffset = Number(marginScroll.max);
+  renderGrossMarginChart();
+  assert.equal(marginRange.textContent, revenueRange.textContent);
+  assert.equal(element('#grossMarginDashboardChart').innerHTML.match(/<circle /g)?.length, 6);
 });
 
 test('resultado de busca abre CV interno sob demanda e preserva links externos por fonte', () => {

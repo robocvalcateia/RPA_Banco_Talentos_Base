@@ -41,8 +41,8 @@ const state = {
   brazilUfs: [],
   opportunityFilter: { type: '', value: '', status: '', closingMonth: '' },
   faturamentoFilter: { monthYear: '' },
-  faturamentoChartOffset: 0,
-  grossMarginChartOffset: 0,
+  faturamentoChartOffset: null,
+  grossMarginChartOffset: null,
   dashboardMonth: '',
   dashboardModel: '',
   dashboardAnalyticsCsvUrl: '',
@@ -227,6 +227,8 @@ function clearWorkspaceData() {
   for (const key of workspaceDataKeys) state[key] = [];
   state.currentUser = null;
   state.indicators = null;
+  state.faturamentoChartOffset = null;
+  state.grossMarginChartOffset = null;
   state.talentStats = {};
   state.emailProcessing = null;
   state.statusReportMessagesFetched = false;
@@ -2080,13 +2082,14 @@ function renderDashboardFilters() {
   monthSelect.disabled = false;
 }
 
+function dashboardFaturamentoRows() {
+  return state.faturamento
+    .filter(({ monthYear }) => /^\d{4}-(0[1-9]|1[0-2])$/.test(monthYear))
+    .sort((first, second) => first.monthYear.localeCompare(second.monthYear));
+}
+
 function faturamentoChartRows() {
-  const currentYear = String(new Date().getFullYear());
-  const rows = state.faturamento
-    .slice()
-    .filter((item) => item.monthYear)
-    .filter((item) => String(item.monthYear).startsWith(`${currentYear}-`))
-    .sort((first, second) => String(first.monthYear).localeCompare(String(second.monthYear)));
+  const rows = dashboardFaturamentoRows();
   const lastRealizedIndex = rows.reduce((last, item, index) => (
     Number(item.realized || 0) > 0 ? index : last
   ), -1);
@@ -2099,19 +2102,10 @@ function faturamentoChartRows() {
 }
 
 function grossMarginChartRows() {
-  const currentYear = String(new Date().getFullYear());
-  return state.faturamento
-    .slice()
-    .filter((item) => item.monthYear)
-    .filter((item) => String(item.monthYear).startsWith(`${currentYear}-`))
-    .sort((first, second) => String(first.monthYear).localeCompare(String(second.monthYear)))
-    .map((item) => {
-      const hasBase = Number(item.result || 0) !== 0 || Number(item.realized || 0) !== 0;
-      return {
-        monthYear: item.monthYear,
-        grossMargin: hasBase ? Number(item.grossMargin || 0) : null
-      };
-    });
+  return dashboardFaturamentoRows().map((item) => ({
+    monthYear: item.monthYear,
+    grossMargin: Number(item.realized || 0) !== 0 ? Number(item.grossMargin || 0) : null
+  }));
 }
 
 function faturamentoChartWindowSize(total) {
@@ -2121,9 +2115,14 @@ function faturamentoChartWindowSize(total) {
   return Math.min(total, 12);
 }
 
-function clampDashboardChartOffset(total, windowSize, offsetKey) {
-  const maxOffset = Math.max(0, total - windowSize);
-  state[offsetKey] = Math.min(Math.max(0, Number(state[offsetKey] || 0)), maxOffset);
+function clampDashboardChartOffset(rows, windowSize, offsetKey) {
+  const maxOffset = Math.max(0, rows.length - windowSize);
+  if (state[offsetKey] === null) {
+    const firstMonthOfYear = `${new Date().getFullYear()}-01`;
+    const currentYearOffset = rows.findIndex(({ monthYear }) => monthYear >= firstMonthOfYear);
+    state[offsetKey] = currentYearOffset < 0 ? maxOffset : currentYearOffset;
+  }
+  state[offsetKey] = Math.min(Math.max(0, state[offsetKey]), maxOffset);
   return maxOffset;
 }
 
@@ -2160,9 +2159,9 @@ function formatChartRoundedPercentValue(value) {
 function formatMonthShortLabel(monthKey) {
   const [year, month] = String(monthKey).split('-').map(Number);
   if (!year || !month) return monthKey;
-  return new Date(year, month - 1, 1).toLocaleDateString('pt-BR', {
-    month: 'short'
-  }).replace('.', '');
+  const monthName = new Date(year, month - 1, 1)
+    .toLocaleDateString('pt-BR', { month: 'short' }).replace('.', '');
+  return `${monthName}/${String(year).slice(-2)}`;
 }
 
 function buildFaturamentoChartPath(rows, key, xForIndex, yForValue) {
@@ -2209,13 +2208,16 @@ function renderDashboardLineChart({
   if (!rows.length) {
     chart.innerHTML = `<div class="empty-state">${emptyMessage}</div>`;
     legend.innerHTML = '';
+    scroll.max = '0';
+    scroll.value = '0';
     scroll.disabled = true;
+    scroll.removeAttribute('aria-valuetext');
     rangeLabel.textContent = 'Sem dados';
     return;
   }
 
   const windowSize = faturamentoChartWindowSize(rows.length);
-  const maxOffset = clampDashboardChartOffset(rows.length, windowSize, offsetKey);
+  const maxOffset = clampDashboardChartOffset(rows, windowSize, offsetKey);
   const visibleRows = rows.slice(state[offsetKey], state[offsetKey] + windowSize);
   const chartValues = visibleRows.flatMap((row) => series
     .map((series) => row[series.key])
@@ -2241,7 +2243,9 @@ function renderDashboardLineChart({
   scroll.max = String(maxOffset);
   scroll.value = String(state[offsetKey]);
   scroll.disabled = maxOffset === 0;
-  rangeLabel.textContent = `${formatMonthShortLabel(visibleRows[0].monthYear)} ate ${formatMonthShortLabel(visibleRows[visibleRows.length - 1].monthYear)}`;
+  const visibleRange = `${formatMonthShortLabel(visibleRows[0].monthYear)} a ${formatMonthShortLabel(visibleRows[visibleRows.length - 1].monthYear)}`;
+  rangeLabel.textContent = visibleRange;
+  scroll.setAttribute('aria-valuetext', visibleRange);
   legend.innerHTML = series
     .map((series) => `
       <span class="faturamento-chart-legend-item">
