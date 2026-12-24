@@ -278,6 +278,15 @@ function applyInitialRoute() {
   const viewId = params.get('view');
   const formsPanel = params.get('panel');
 
+  if (isCurrentUserConsultant()) {
+    if (viewId === 'billingReport' && (!formsPanel || formsPanel === 'entry') && canAccessView('billingReport')) {
+      showView('billingReport', { panel: 'entry' });
+    } else {
+      showView('dashboard');
+    }
+    return;
+  }
+
   if (viewId === 'forms' && ['builder', 'request', 'requests', 'pending'].includes(formsPanel)) {
     state.activeFormsPanel = formsPanel === 'builder' && isCurrentUserAdmin() ? 'builder' : formsPanel;
   }
@@ -1006,11 +1015,7 @@ async function refresh() {
   }
   render();
   showApp();
-  if (opening && isCurrentUserConsultant()) {
-    showView('dashboard');
-  } else if (opening) {
-    applyInitialRoute();
-  }
+  if (opening) applyInitialRoute();
 }
 
 function upsertStateItem(collectionName, item) {
@@ -6589,7 +6594,7 @@ function renderWorkHourMonthList({ formId, allocatedSelector, listSelector, summ
       ? [entry.activity, entry.startTime && entry.endTime ? `${entry.startTime}–${entry.endTime}` : ''].filter(Boolean).join(' • ')
       : entry.observation || 'Sem observação';
     return `<button class="timesheet-month-entry" type="button" data-edit-work-hour="${escapeHtml(entry.id)}" data-edit-work-hour-target="${target}">
-      <span class="timesheet-month-entry-date">${escapeHtml(formatDateBR(entry.date))}</span>
+      <span class="timesheet-month-entry-date">${escapeHtml(formatDateOnlyBR(entry.date))}</span>
       <span class="timesheet-month-entry-hours">${escapeHtml(formatWorkHours(entry.hours))}</span>
       <span>${escapeHtml(entry.project || '-')}</span>
       <span class="timesheet-month-entry-detail" title="${escapeHtml(detail)}">${escapeHtml(detail)}</span>
@@ -7837,6 +7842,8 @@ function renderStatusReportOptions() {
 function renderStatusReports() {
   const panelMode = statusReportPanelMode();
   state.activeStatusReportPanel = panelMode;
+  const billingButton = $('#statusReportBillingButton');
+  if (billingButton) billingButton.hidden = !isCurrentUserConsultant() || !canAccessView('billingReport');
   renderStatusReportOptions();
   renderSavedStatusReports();
   if (panelMode === 'consultant' && !state.editing.statusReportId) {
@@ -12365,6 +12372,9 @@ function bindWorkHourActions() {
 }
 
 function bindStatusReportActions() {
+  $('#statusReportBillingButton')?.addEventListener('click', () => {
+    void showView('billingReport', { panel: 'entry' });
+  });
   $('#statusReportSavedMonth')?.addEventListener('change', () => {
     clearStatusReportBatchLinks();
     renderSavedStatusReports();

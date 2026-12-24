@@ -26,12 +26,33 @@ test('consultor vê dois cards, Billing habilitado somente para cliente elegíve
   state.allocateds[0].active=false;assert.equal(ctx.canCurrentUserAccessWorkHours(),false,'alocação de outro consultor não habilita Billing');
  }
 });
-test('Billing consultor força apontamento e login abre a tela de cards',async()=>{
+test('Billing do consultor mantém o painel de apontamento',()=>{
  const {ctx,state}=ui();const panels=['entry','query','registrations'].map(p=>({dataset:{billingPanel:p}}));ctx.$$=()=>panels;
  vm.runInContext(extract(app,'renderBillingReportPanels'),ctx);state.activeBillingReportPanel='registrations';ctx.renderBillingReportPanels();
  assert.deepEqual(panels.map(p=>p.hidden),[false,true,true]);
- let view;Object.assign(ctx,{invalidateWorkspaceViews:()=>{},loadWorkspaceView:async v=>v==='dashboard',render:()=>{},showApp:()=>{},showView:v=>view=v,applyInitialRoute:()=>assert.fail('Não abrir rota administrativa')});
- vm.runInContext(extract(app,'refresh'),ctx);await ctx.refresh();assert.equal(view,'dashboard');assert.equal(state.activeStatusReportPanel,'consultant');
+});
+test('login de consultor respeita o atalho de apontamento e exige alocação elegível',async()=>{
+ const scenarios=[
+  {search:'',enabled:true,view:'dashboard'},
+  {search:'?view=billingReport&panel=entry',enabled:true,view:'billingReport',panel:'entry'},
+  {search:'?view=billingReport',enabled:true,view:'billingReport',panel:'entry'},
+  {search:'?view=billingReport&panel=entry',enabled:false,view:'dashboard'},
+  {search:'?view=billingReport&panel=registrations',enabled:true,view:'dashboard'},
+  {search:'?view=users',enabled:true,view:'dashboard'}
+ ];
+ for(const {search,enabled,view,panel} of scenarios){
+  const {ctx,state}=ui(enabled);
+  let opened;
+  Object.assign(ctx,{
+   URLSearchParams,window:{location:{search}},initialRouteApplied:false,
+   invalidateWorkspaceViews:()=>{},loadWorkspaceView:async target=>target==='dashboard',render:()=>{},showApp:()=>{},
+   showView:(target,options)=>{opened={view:target,panel:options?.panel};}
+  });
+  for(const name of ['applyInitialRoute','refresh'])vm.runInContext(extract(app,name),ctx);
+  await ctx.refresh();
+  assert.deepEqual(opened,{view,panel},search||'login sem endereço direto');
+  assert.equal(state.activeStatusReportPanel,'consultant');
+ }
 });
 function apiHarness({enabled=true,active=true,period='OPEN',payload={},method='POST',url='/api/work-hours'}={}){
  const db={clients:[{id:'c',usesTimesheet:enabled,timesheetMode:'simplified'}],allocateds:[{id:'mine',consultant:'Ana',consultantEmail:user.email,clientId:'c',active},{id:'other',consultant:'Bia',consultantEmail:'bia@example.test',clientId:'c',active:true}],workHours:[],workHourAudit:[],businessCalendar:[],timesheetProjects:[{id:'p',clientId:'c',name:'Projeto',active:true}],timesheetPeriods:[{clientId:'c',monthYear:'2026-09',status:period}]};

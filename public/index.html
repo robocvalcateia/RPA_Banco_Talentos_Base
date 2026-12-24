@@ -1693,7 +1693,10 @@
           <div class="panel-heading">
             <div>
               <h2>Status Report</h2>
-              <span>One page executivo para acompanhamento Alcateia</span>
+              <span>Relatório mensal de acompanhamento do contrato</span>
+            </div>
+            <div class="panel-heading-actions">
+              <button class="primary-action" id="statusReportBillingButton" type="button" hidden>Apontar horas no Billing</button>
             </div>
           </div>
           <form id="statusReportForm" class="form-grid status-report-form" novalidate>
@@ -1706,7 +1709,7 @@
             <label>Período
               <input name="period" placeholder="Ex.: Julho/2026 ou Semana 30" required />
             </label>
-            <label>Data do report
+            <label>Data do relatório mensal
               <input name="reportDate" type="date" required />
             </label>
             <label>Responsável Alcateia
@@ -1929,7 +1932,7 @@
         <section class="panel" data-billing-panel="entry">
           <div class="panel-heading">
             <div>
-              <h2>Apontamento</h2>
+              <h2>Apontamento de horas</h2>
               <span id="billingEntryAccessSummary">Registro de horas</span>
             </div>
           </div>
@@ -2150,6 +2153,6 @@
     <script src="/email-logs.js?v=20260925-email-log"></script>
     <script src="/opportunity-intake.js?v=20261004"></script>
     <script src="/allocated-monthly.js?v=20261209-fechamento-mensal"></script>
-    <script src="/app.js?v=dashboard-meses-futuros"></script>
+    <script src="/app.js?v=20261224-billing-data"></script>
   </body>
 </html>

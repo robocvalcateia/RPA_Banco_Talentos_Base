@@ -32,3 +32,26 @@ test('edição usa PATCH e novo lançamento usa POST', () => {
   assert.match(app, /method: editingId \? 'PATCH' : 'POST'/);
   assert.match(app, /data-edit-work-hour/);
 });
+
+test('lista de apontamentos exibe a data gravada como dia civil em UTC-3', () => {
+  const elements = {
+    '#billingEntryForm': { elements: { date: { value: '2026-12-02' } } },
+    '#allocation': { value: 'a' }, '#list': {}, '#summary': {}
+  };
+  const state = { workHours: [
+    { id: '1', allocatedId: 'a', date: '2026-12-01', hours: 8 },
+    { id: '2', allocatedId: 'a', date: '2026-12-02', hours: 7.5 }
+  ] };
+  const context = vm.createContext({
+    state, $: selector => elements[selector], escapeHtml: String,
+    formatDateBR: value => new Date(value).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' })
+  });
+  for (const name of ['formatDateOnlyBR', 'formatWorkHours', 'monthlyWorkHourRows', 'renderWorkHourMonthList']) {
+    vm.runInContext(extract(app, name), context);
+  }
+  context.renderWorkHourMonthList({
+    formId: 'billingEntryForm', allocatedSelector: '#allocation', listSelector: '#list', summarySelector: '#summary', target: 'billingEntryForm'
+  });
+  const dates = Array.from(elements['#list'].innerHTML.matchAll(/timesheet-month-entry-date">([^<]+)/g), match => match[1]);
+  assert.deepEqual(dates, ['01/12/2026', '02/12/2026']);
+});
