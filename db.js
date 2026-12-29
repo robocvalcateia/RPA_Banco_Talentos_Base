@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { sanitizeUnicodeValue } from './text-utils.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -679,16 +679,37 @@ export function buildMongoAppBulkWrite(rows = [], label = 'item') {
     }
 
     ids.push(cleanRow.id);
-    operations.push({
-      replaceOne: {
-        filter: { id: cleanRow.id },
-        replacement: cleanRow,
-        upsert: true
-      }
-    });
+    if (label === 'allocateds') {
+      operations.push({ updateOne: allocatedBulkUpdate(cleanRow) });
+    } else {
+      operations.push({
+        replaceOne: {
+          filter: { id: cleanRow.id },
+          replacement: cleanRow,
+          upsert: true
+        }
+      });
+    }
   }
 
   return { ids, operations };
+}
+
+function allocatedBulkUpdate(row) {
+  const { pricing, allocationRevision, allocationInactivatedAt, ...fields } = row;
+  const values = Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, { $literal: value }]));
+  const managed = { $eq: [{ $type: '$pricing' }, 'object'] };
+  for (const key of ['hourlyRate', 'saleHourlyRate']) {
+    values[key] = { $cond: [managed, '$' + key, values[key] ?? { $literal: 0 }] };
+  }
+  values.allocationInactivatedAt = {
+    $cond: [
+      { $and: [{ $eq: ['$active', true] }, { $literal: fields.active === false }] },
+      { $literal: toISODate() },
+      { $ifNull: ['$allocationInactivatedAt', ''] }
+    ]
+  };
+  return { filter: { id: row.id }, update: [{ $set: values }], upsert: true };
 }
 
 async function writeMongoAppCollections(data, collections = MONGO_APP_COLLECTIONS) {
@@ -730,9 +751,13 @@ async function writeMongoAppDocument(collection, item) {
     cleanItem.id = createId(collection, cleanItem.name || cleanItem.customerName || cleanItem.opportunity || cleanItem.monthYear);
   }
 
-  await mongoDb
-    .collection(mongoAppCollectionName(collection, config))
-    .replaceOne({ id: cleanItem.id }, cleanItem, { upsert: true });
+  const target = mongoDb.collection(mongoAppCollectionName(collection, config));
+  if (collection === 'allocateds') {
+    const { filter, update, upsert } = allocatedBulkUpdate(cleanItem);
+    await target.updateOne(filter, update, { upsert });
+  } else {
+    await target.replaceOne({ id: cleanItem.id }, cleanItem, { upsert: true });
+  }
 
   return cleanItem;
 }
@@ -848,8 +873,14 @@ export async function writeDatabase(data, file = DATA_FILE) {
     }
   }
 
-  await fs.writeFile(file, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
-  return data;
+  return serializeLocalDatabaseWrite(file, async () => {
+    if (Array.isArray(data.allocateds)) {
+      const current = await readLocalDatabase(file);
+      data.allocateds = preserveAllocationPricing(data.allocateds, current.allocateds);
+    }
+    await saveLocalDatabaseFile(file, data);
+    return data;
+  });
 }
 
 export async function writeDatabaseCollections(data, collections = [], file = DATA_FILE) {
@@ -870,16 +901,97 @@ export async function writeDatabaseCollections(data, collections = [], file = DA
     }
   }
 
-  const currentData = await readLocalDatabase(file);
-  const normalized = normalizeDatabase(data);
-  for (const collection of targetCollections) {
-    if (REQUIRED_COLLECTIONS.includes(collection)) {
-      currentData[collection] = normalized[collection] ?? [];
+  return serializeLocalDatabaseWrite(file, async () => {
+    const currentData = await readLocalDatabase(file);
+    const normalized = normalizeDatabase(data);
+    for (const collection of targetCollections) {
+      if (!REQUIRED_COLLECTIONS.includes(collection)) continue;
+      currentData[collection] = collection === 'allocateds'
+        ? preserveAllocationPricing(normalized.allocateds, currentData.allocateds)
+        : normalized[collection] ?? [];
     }
+    const mergedData = normalizeDatabase(currentData);
+    await saveLocalDatabaseFile(file, mergedData);
+    return mergedData;
+  });
+}
+
+const localDatabaseWrites = new Map();
+
+function serializeLocalDatabaseWrite(file, operation) {
+  const key = path.resolve(file);
+  const previous = localDatabaseWrites.get(key) ?? Promise.resolve();
+  const current = previous.catch(() => {}).then(operation).finally(() => {
+    if (localDatabaseWrites.get(key) === current) localDatabaseWrites.delete(key);
+  });
+  localDatabaseWrites.set(key, current);
+  return current;
+}
+
+async function saveLocalDatabaseFile(file, data) {
+  const temporary = file + '.' + randomUUID() + '.tmp';
+  try {
+    await fs.writeFile(temporary, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    await fs.rename(temporary, file);
+  } finally {
+    await fs.rm(temporary, { force: true });
   }
-  const mergedData = normalizeDatabase(currentData);
-  await fs.writeFile(file, `${JSON.stringify(mergedData, null, 2)}\n`, 'utf8');
-  return mergedData;
+}
+
+function preserveAllocationPricing(rows, current) {
+  const byId = new Map(current.map((item) => [item.id, item]));
+  return rows.map((row) => {
+    const saved = byId.get(row.id);
+    const { pricing, allocationRevision, allocationInactivatedAt, ...clean } = row;
+    const inactivatedAt = saved?.active === true && row.active === false
+      ? toISODate() : saved?.allocationInactivatedAt;
+    return {
+      ...clean,
+      ...(saved?.pricing ? {
+        pricing: saved.pricing, hourlyRate: saved.hourlyRate, saleHourlyRate: saved.saleHourlyRate
+      } : {}),
+      ...(saved?.allocationRevision ? { allocationRevision: saved.allocationRevision } : {}),
+      ...(inactivatedAt ? { allocationInactivatedAt: inactivatedAt } : {})
+    };
+  });
+}
+
+export async function mutateAllocatedRecord(id, mutation, file = DATA_FILE) {
+  const config = readMongoAppConfig();
+  if (shouldUseMongoAppDatabase(file) && (config.required || await hasMongoAppCollectionsData())) {
+    const storage = await openMongoAppStorage();
+    const collection = storage.collection('allocateds');
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const row = await collection.findOne({ id });
+      if (!row) return null;
+      const current = normalizeAllocated(stripMongoInternalFields(row));
+      const changes = await mutation(current);
+      if (!changes) return current;
+      const filter = { _id: row._id };
+      for (const key of ['allocationRevision', 'active', 'hourlyRate', 'saleHourlyRate']) {
+        filter[key] = Object.hasOwn(row, key) ? row[key] : { $exists: false };
+      }
+      const updated = await collection.findOneAndUpdate(filter,
+        { $set: changes, $inc: { allocationRevision: 1 } }, { returnDocument: 'after' });
+      if (updated) return normalizeAllocated(stripMongoInternalFields(updated));
+    }
+    throw Object.assign(new Error('O cadastro foi alterado em outra operação. Tente novamente.'), { statusCode: 409 });
+  }
+
+  return serializeLocalDatabaseWrite(file, async () => {
+    const data = await readLocalDatabase(file);
+    const index = data.allocateds.findIndex((item) => item.id === id);
+    if (index < 0) return null;
+    const current = data.allocateds[index];
+    const changes = await mutation(current);
+    if (!changes) return current;
+    const updated = normalizeAllocated({
+      ...current, ...changes, allocationRevision: (current.allocationRevision || 0) + 1
+    });
+    data.allocateds[index] = updated;
+    await saveLocalDatabaseFile(file, data);
+    return updated;
+  });
 }
 
 export async function writeDatabaseDocument(collection, item, file = DATA_FILE) {
@@ -1903,9 +2015,12 @@ export function enrichCandidate(candidate, db) {
 
 export function enrichAllocated(allocated, db) {
   const client = db.clients.find((item) => item.id === allocated.clientId);
-
+  const { pricing, allocationRevision, allocationInactivatedAt, ...record } = allocated;
   return {
-    ...allocated,
+    ...record,
+    ...(pricing ? { pricing: {
+      baseline: pricing.baseline, periods: pricing.periods, inactiveOn: pricing.inactiveOn
+    } } : {}),
     clientName: client?.customerName ?? ''
   };
 }

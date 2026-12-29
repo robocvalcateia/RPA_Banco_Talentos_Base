@@ -343,7 +343,7 @@ function attachmentHeaders(filename, contentType) {
   };
 }
 
-function filenameFrom(request) {
+export function filenameFrom(request) {
   try {
     return safeFileName(decodeURIComponent(request.headers['x-file-name'] || ''));
   } catch {
@@ -425,7 +425,7 @@ function csv(rows) {
   return Buffer.from('\uFEFF' + rows.map((row) => row.map(cell).join(';')).join('\r\n') + '\r\n');
 }
 
-function sendFile(response, filename, mime, bytes) {
+export function sendFile(response, filename, mime, bytes) {
   response.writeHead(200, { ...attachmentHeaders(filename, mime), 'Content-Length': bytes.length });
   response.end(bytes);
 }

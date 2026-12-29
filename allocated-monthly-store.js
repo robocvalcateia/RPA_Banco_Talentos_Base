@@ -51,6 +51,9 @@ export async function openAllocatedMonthlyStore({
     const records = mongo.collection(recordsCollection);
     const files = mongo.collection(filesCollection);
     return {
+      getRecord(id) {
+        return records.findOne({ _id: id });
+      },
       async list(month) {
         return records.find({
           $or: [{ _id: { $regex: '^' + month + ':' } }, { _id: { $regex: '^contracts:' } }]
@@ -92,6 +95,9 @@ export async function openAllocatedMonthlyStore({
   const recordPath = (id) => path.join(recordsPath, id.split(':')[0],
     createHash('sha256').update(id).digest('hex') + '.json');
   return {
+    async getRecord(id) {
+      return JSON.parse(await readIfExists(recordPath(id), 'utf8'));
+    },
     async list(month) {
       async function loadRecords(group) {
         const folder = path.join(recordsPath, group);

@@ -6089,21 +6089,58 @@ function allocatedActiveInMonth(allocated, year, month) {
   return true;
 }
 
+function allocationFinanceLookup() {
+  const closures = new Map(state.workHourClosures.map((entry) => [entry.allocatedId + '|' + entry.monthYear, entry]));
+  const periods = new Map(state.timesheetPeriods.map((entry) => [entry.clientId + '|' + entry.monthYear, entry]));
+  return (allocated, monthYear) => {
+    const closure = closures.get(allocated.id + '|' + monthYear);
+    const period = periods.get(allocated.clientId + '|' + monthYear) ?? periods.get('|' + monthYear);
+    return {
+      ...globalThis.AlcateiaAllocationRates.reportMonthFinance(allocated, closure, period),
+      closed: Boolean(closure || period?.status === 'CLOSED')
+    };
+  };
+}
+
+function projectAllocation(allocated, year, month, pricing) {
+  const rates = globalThis.AlcateiaAllocationRates;
+  let hours = 0;
+  let cost = 0;
+  let sale = 0;
+  let pair = rates.ratesOn(pricing, dateOnly(year, month, 1));
+  for (let day = 1; day <= new Date(year, month, 0).getDate(); day += 1) {
+    const availability = businessCalendarAvailableHoursForDate(year, month, day, allocated.clientId);
+    if (!availability) continue;
+    pair = rates.ratesOn(pricing, dateOnly(year, month, day));
+    const issue = projectionValueIssue(pair);
+    if (issue) return { ...pair, issue, hours: 0, cost: 0, sale: 0 };
+    hours += availability;
+    cost += availability * pair.hourlyRate;
+    sale += availability * pair.saleHourlyRate;
+  }
+  return {
+    hourlyRate: hours ? cost / hours : pair.hourlyRate,
+    saleHourlyRate: hours ? sale / hours : pair.saleHourlyRate,
+    issue: projectionValueIssue(pair), hours, cost, sale
+  };
+}
+
 function financeProjectionRows() {
+  const financialMonth = allocationFinanceLookup();
   return nextProjectionMonths(6).map((monthInfo) => {
     const { businessDays, availableHours: globalAvailableHours } = businessCalendarMonthAvailability(monthInfo.year, monthInfo.month);
-    const monthlyAllocateds = state.allocateds.filter((allocated) => allocatedActiveInMonth(allocated, monthInfo.year, monthInfo.month));
-    const invalidAllocateds = monthlyAllocateds.filter((allocated) => !isValidProjectionAllocated(allocated));
-    const validAllocateds = monthlyAllocateds.filter((allocated) => isValidProjectionAllocated(allocated));
-    const operationalCost = validAllocateds.reduce((total, allocated) => (
-      total + Number(allocated.hourlyRate || 0) * businessCalendarMonthAvailability(monthInfo.year, monthInfo.month, allocated.clientId).availableHours
-    ), 0);
-    const projectedSale = validAllocateds.reduce((total, allocated) => (
-      total + Number(allocated.saleHourlyRate || 0) * businessCalendarMonthAvailability(monthInfo.year, monthInfo.month, allocated.clientId).availableHours
-    ), 0);
-    const projectedHours = validAllocateds.reduce((total, allocated) => (
-      total + businessCalendarMonthAvailability(monthInfo.year, monthInfo.month, allocated.clientId).availableHours
-    ), 0);
+    const monthlyAllocateds = state.allocateds.flatMap((allocated) => {
+      const finance = financialMonth(allocated, monthInfo.monthYear);
+      const include = finance.projection ?? allocatedActiveInMonth(allocated, monthInfo.year, monthInfo.month);
+      return include ? [{
+        ...allocated, projection: projectAllocation(allocated, monthInfo.year, monthInfo.month, finance.pricing)
+      }] : [];
+    });
+    const invalidAllocateds = monthlyAllocateds.filter(({ projection }) => projection.issue);
+    const validAllocateds = monthlyAllocateds.filter(({ projection }) => !projection.issue);
+    const operationalCost = validAllocateds.reduce((total, { projection }) => total + projection.cost, 0);
+    const projectedSale = validAllocateds.reduce((total, { projection }) => total + projection.sale, 0);
+    const projectedHours = validAllocateds.reduce((total, { projection }) => total + projection.hours, 0);
 
     return {
       ...monthInfo,
@@ -6119,10 +6156,6 @@ function financeProjectionRows() {
       marginPercent: projectedSale > 0 ? ((projectedSale - operationalCost) / projectedSale) * 100 : 0
     };
   });
-}
-
-function isValidProjectionAllocated(allocated) {
-  return !projectionValueIssue(allocated);
 }
 
 function projectionValueIssue(allocated) {
@@ -6304,17 +6337,16 @@ function openFinanceProjectionDetails(monthYear) {
   $('#financeProjectionDetailsTitle').textContent = `Projeção · ${row.label}`;
   $('#financeProjectionDetailsSummary').textContent = `${row.validAllocateds.length} cadastro(s) no cálculo · ${row.invalidAllocateds.length} fora por valor inconsistente`;
   $('#financeProjectionDetailsTable').innerHTML = [...row.validAllocateds, ...row.invalidAllocateds].map((allocated) => {
-    const issue = projectionValueIssue(allocated);
-    const hours = businessCalendarMonthAvailability(row.year, row.month, allocated.clientId).availableHours;
+    const { hours, issue, hourlyRate, saleHourlyRate, cost, sale } = allocated.projection;
     const clientName = state.clients.find((client) => client.id === allocated.clientId)?.customerName || allocated.clientName || '-';
     return `<tr${issue ? ' class="finance-projection-excluded"' : ''}>
       <td>${escapeHtml(allocated.consultant)}</td>
       <td>${escapeHtml(clientName)}</td>
       <td>${issue ? '—' : formatWorkHours(hours)}</td>
-      <td>${formatCurrency(allocated.hourlyRate)}</td>
-      <td>${formatCurrency(allocated.saleHourlyRate)}</td>
-      <td>${issue ? '—' : formatCurrency(hours * allocated.hourlyRate)}</td>
-      <td>${issue ? '—' : formatCurrency(hours * allocated.saleHourlyRate)}</td>
+      <td title="Média ponderada pelas horas do período">${formatCurrency(hourlyRate)}</td>
+      <td title="Média ponderada pelas horas do período">${formatCurrency(saleHourlyRate)}</td>
+      <td>${issue ? '—' : formatCurrency(cost)}</td>
+      <td>${issue ? '—' : formatCurrency(sale)}</td>
       <td>${escapeHtml(issue ? 'Fora da projeção · ' + issue : 'Incluído na projeção')}</td>
     </tr>`;
   }).join('') || '<tr><td colspan="8">Nenhum alocado neste mês.</td></tr>';
@@ -6476,6 +6508,7 @@ async function exportAllocatedDocuments(button) {
 }
 
 function renderAllocateds() {
+  window.updateAllocatedRecordActions?.();
   const allocateds = getFilteredAllocateds();
   $('#allocatedCount').textContent = allocateds.length;
   $('#allocatedTable').innerHTML = allocateds
@@ -7962,9 +7995,12 @@ function clearStatusReportForm() {
 }
 
 function billingReportRows() {
+  const financialMonth = allocationFinanceLookup();
+  const rates = globalThis.AlcateiaAllocationRates;
+  const byId = new Map(state.allocateds.map((allocated) => [allocated.id, allocated]));
   const grouped = new Map();
   for (const entry of state.workHours || []) {
-    const allocated = state.allocateds.find((item) => item.id === entry.allocatedId);
+    const allocated = byId.get(entry.allocatedId);
     if (!allocated) continue;
     const monthYear = String(entry.date || '').slice(0, 7);
     if (!monthYear) continue;
@@ -7973,26 +8009,27 @@ function billingReportRows() {
       allocated,
       client: state.clients.find((item) => item.id === allocated.clientId),
       monthYear,
-      hours: 0
+      entries: []
     };
-    current.hours += Number(entry.hours || 0);
+    current.entries.push(entry);
     grouped.set(key, current);
   }
 
   let rows = Array.from(grouped.values()).map((row) => {
-    const saleHourlyRate = Number(row.allocated.saleHourlyRate || 0);
-    const closure = state.workHourClosures.find((item) => item.allocatedId === row.allocated.id && item.monthYear === row.monthYear);
+    const finance = financialMonth(row.allocated, row.monthYear);
+    const { hours, total, saleHourlyRate } = finance.billing ?? rates.billingAmounts(row.entries, finance.pricing);
     const [year, month] = String(row.monthYear || '').split('-').map(Number);
     const calendarHours = year && month
       ? businessCalendarMonthAvailability(year, month, row.allocated.clientId).availableHours
       : 0;
     return {
       ...row,
+      hours,
       saleHourlyRate,
       calendarHours,
-      hourBalance: Number((row.hours - calendarHours).toFixed(2)),
-      total: Number((row.hours * saleHourlyRate).toFixed(2)),
-      closureStatus: closure ? 'Finalizado' : 'Aberto'
+      hourBalance: Number((hours - calendarHours).toFixed(2)),
+      total,
+      closureStatus: finance.closed ? 'Finalizado' : 'Aberto'
     };
   });
 
@@ -8162,7 +8199,7 @@ function renderBillingReport() {
       <td>${escapeHtml(formatWorkHours(row.hours))}</td>
       <td>${escapeHtml(formatWorkHours(row.calendarHours))}</td>
       <td>${escapeHtml(formatWorkHours(row.hourBalance))}</td>
-      <td>${escapeHtml(formatCurrency(row.saleHourlyRate))}</td>
+      <td title="Média ponderada pelas horas apontadas">${escapeHtml(formatCurrency(row.saleHourlyRate))}</td>
       <td>${escapeHtml(formatCurrency(row.total))}</td>
       <td>${escapeHtml(row.closureStatus)}</td>
     </tr>
@@ -9952,6 +9989,7 @@ function clearEditing(form, key, submitLabel) {
 
   if (form) {
     form.reset();
+    if (form.id === 'allocatedForm') window.updateAllocatedRecordActions?.();
     if (form.id === 'opportunityForm' && form.elements.opportunityCode) {
       form.elements.opportunityCode.readOnly = true;
       $$('[data-opportunity-edit-action]', form).forEach((button) => button.setAttribute('hidden', ''));
@@ -10116,6 +10154,7 @@ function loadAllocatedForEdit(allocated) {
     managerEmail: allocated.managerEmail,
     managerPhone: allocated.managerPhone
   }, 'Atualizar alocado');
+  window.updateAllocatedRecordActions?.();
   toast('Alocado carregado para atualização.');
 }
 
@@ -11439,6 +11478,10 @@ function bindForms() {
     const payload = formPayload(form);
     payload.active = Boolean(form.elements.active?.checked);
     const editingId = state.editing.allocatedId;
+    if (editingId) {
+      delete payload.hourlyRate;
+      delete payload.saleHourlyRate;
+    }
 
     if (!String(payload.code || '').trim()) {
       toast('Informe o código do alocado.');
@@ -12272,6 +12315,19 @@ function bindAllocatedFilters() {
 
   $('#allocatedCsvButton')?.addEventListener('click', exportAllocatedCsv);
   window.bindAllocatedMonthly?.({ api, apiDownload, openSurfaceDialog, closeSurfaceDialog });
+  window.bindAllocatedRecordTools?.({
+    api, apiDownload, openSurfaceDialog, closeSurfaceDialog, escapeHtml, formatCurrency, toast,
+    selectedAllocation: () => state.allocateds.find((row) => row.id === state.editing.allocatedId),
+    updateAllocation: (row) => {
+      upsertStateItem('allocateds', row);
+      const form = $('#allocatedForm');
+      if (state.editing.allocatedId === row.id) {
+        form.elements.hourlyRate.value = row.hourlyRate;
+        form.elements.saleHourlyRate.value = row.saleHourlyRate;
+      }
+      renderAllocateds();
+    }
+  });
   $('#allocatedDocumentsButton')?.addEventListener('click', (event) => {
     exportAllocatedDocuments(event.currentTarget);
   });

@@ -2317,6 +2317,23 @@ th {
   width: 64px;
 }
 
+#allocatedRecordContent .allocated-rate-history th:first-child {
+  width: 20%;
+}
+
+#allocatedRecordContent .allocated-attachment-list th:first-child {
+  width: 26%;
+}
+
+#allocatedRecordContent .allocated-attachment-list td:nth-child(-n+2) {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+#allocatedRecordStatus:empty {
+  display: none;
+}
+
 .allocated-monthly-content small {
   color: var(--muted);
   display: block;

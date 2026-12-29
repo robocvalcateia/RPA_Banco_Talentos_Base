@@ -2,6 +2,11 @@ import { startUnoBillingScheduler, runUnoBilling, unoBillingStatus } from './uno
 import { writeEmailLog, readEmailLogs, readCandidateFitLogs, lifecycleLog, legacyEmailLogs, queryEmailLogs, receivedMessageLog } from './email-logs.js';
 import http from 'node:http';
 import { handleAllocatedMonthly } from './allocated-monthly.js';
+import { handleAllocationDocuments } from './allocated-attachments.js';
+import {
+  allocationEditPricing, allocationUserFields, captureAllocationFinance, captureTimesheetPeriodFinances,
+  dispatchAllocationRateNotices, omitFinancialSnapshot, saveAllocatedRatePeriod, startAllocatedRateScheduler
+} from './allocated-rates.js';
 import { createIntakeStore, matchIntakeCandidates } from './opportunity-intake.js';
 import { createMongoIntakeAdapter } from './intake-mongo.js';
 import { createHourlyIntake, DTT_MAILBOX, DTT_INBOX_INTERVAL_MS, DTT_REMINDER_INTERVAL_MS } from './intake-hourly.js';
@@ -17,7 +22,7 @@ import {
   createEmailProcessingScheduler,
   summarizeEmailProcessingCycle
 } from './email-processing-runtime.js';
-import { DATA_FILE } from './db.js';
+import { DATA_FILE, mutateAllocatedRecord } from './db.js';
 const productionIntake = process.env.LOCAL_INTAKE_MODE !== 'true' && Boolean(process.env.MONGODB_URL || process.env.MONGODB_URI);
 const intakeAdapter = productionIntake ? createMongoIntakeAdapter(createIntakeTalentReader()) : undefined;
 const intakeStore = createIntakeStore(DATA_FILE, productionIntake ? {adapter:intakeAdapter,simulated:false,baseUrl:process.env.APP_BASE_URL || process.env.RENDER_EXTERNAL_URL || 'https://rpa-banco-talentos-5v5r.onrender.com'} : {});
@@ -2481,11 +2486,19 @@ async function buildWorkspaceBootstrap(view, scope, auth) {
     cvFilters: () => db.cvFilters.map((row) => enrichCvFilter(row, db)),
     candidates: () => scope.catalog ? db.candidates.map((row) => enrichCandidate(row, db)) : db.candidates,
     selectedCandidates: () => scope.catalog ? db.selectedCandidates.map((row) => enrichSelectedCandidate(row, db)) : db.selectedCandidates,
-    allocateds: () => allocateds.map((row) => enrichAllocated(row, db)),
+    allocateds: () => allocateds.map((row) => isConsultantUser(auth.user)
+      ? enrichAllocated({ ...row, pricing: undefined }, db)
+      : enrichAllocated(row, db)),
     workHours: () => visibleWorkHoursForUser(db.workHours, db.allocateds, auth.user),
-    workHourClosures: () => visibleWorkHourClosuresForUser(db.workHourClosures, db.allocateds, auth.user),
+    workHourClosures: () => {
+      const rows = visibleWorkHourClosuresForUser(db.workHourClosures, db.allocateds, auth.user);
+      return isConsultantUser(auth.user) ? rows.map(omitFinancialSnapshot) : rows;
+    },
     timesheetProjects: () => db.timesheetProjects.filter(projectAvailable),
-    timesheetPeriods: () => db.timesheetPeriods.filter((row) => !row.clientId || projectAvailable(row)),
+    timesheetPeriods: () => {
+      const rows = db.timesheetPeriods.filter((row) => !row.clientId || projectAvailable(row));
+      return isConsultantUser(auth.user) ? rows.map(omitFinancialSnapshot) : rows;
+    },
     rateCards: () => db.rateCards.map((row) => enrichRateCard(row, db)),
     statusReports: () => visibleStatusReportsForUser(db.statusReports, db.allocateds, auth.user).map((row) => enrichStatusReport(row, db)),
     statusReportMessages: () => db.statusReportMessages.map((row) => enrichStatusReportMessage(row, db)),
@@ -5065,6 +5078,36 @@ async function handleApi(request, response) {
     if (pathname === '/api/allocated-monthly' || pathname.startsWith('/api/allocated-monthly/')) {
       if (requireAdmin(response, auth.user)) return;
       await handleAllocatedMonthly(request, response, route, auth.user, { sendJson, readJsonBody, readRequestBodyBuffer });
+      return;
+    }
+
+    const allocationResource = pathname.match(/^\/api\/allocateds\/([^/]+)\/(rate-periods|documents)(?:\/([^/]+))?$/);
+    if (allocationResource) {
+      const [, rawId, resource, documentId] = allocationResource;
+      const allocatedId = decodeURIComponent(rawId);
+      const db = await readDatabaseCollections(['clients', 'allocateds']);
+      const allocated = db.allocateds.find((row) => row.id === allocatedId);
+      if (!allocated) {
+        sendError(response, 404, 'Alocado não encontrado.');
+        return;
+      }
+      if (resource === 'documents') {
+        await handleAllocationDocuments(request, response, allocatedId, documentId, auth.user, {
+          sendJson, readRequestBodyBuffer
+        });
+        return;
+      }
+      if (!documentId && request.method === 'GET') {
+        sendJson(response, 200, enrichAllocated(allocated, db));
+        return;
+      }
+      if (!documentId && request.method === 'POST') {
+        const updated = await saveAllocatedRatePeriod(allocatedId, await readJsonBody(request, 4096));
+        sendJson(response, 200, enrichAllocated(updated, db));
+        if (updated.pricing?.notices?.length) dispatchAllocationRateNotices(allocatedId);
+        return;
+      }
+      sendError(response, 405, 'Operação de vigência inválida.');
       return;
     }
 
@@ -8177,7 +8220,7 @@ async function handleApi(request, response) {
     }
 
     if (request.method === 'POST' && pathname === '/api/allocateds') {
-      const payload = await readJsonBody(request);
+      const payload = allocationUserFields(await readJsonBody(request));
       const db = await readDatabaseCollections(['clients', 'allocateds', 'candidates', 'opportunities', 'users']);
       const allocated = normalizeAllocated({
         id: createId('alloc', payload.code || payload.consultant),
@@ -8213,7 +8256,7 @@ async function handleApi(request, response) {
 
     if (request.method === 'PATCH' && pathname.startsWith('/api/allocateds/')) {
       const allocatedId = decodeURIComponent(pathname.split('/').at(-1));
-      const payload = await readJsonBody(request);
+      const payload = allocationUserFields(await readJsonBody(request));
       const db = await readDatabaseCollections(['clients', 'allocateds', 'candidates', 'opportunities', 'users']);
       const allocated = db.allocateds.find((item) => item.id === allocatedId);
 
@@ -8250,10 +8293,23 @@ async function handleApi(request, response) {
         return;
       }
 
-      Object.assign(allocated, updated);
-      syncAllocatedConsultantUserAfterChange(db, allocated);
-      await writeDatabaseCollections(db, ['allocateds', 'users']);
-      sendJson(response, 200, enrichAllocated(allocated, db));
+      const saved = await mutateAllocatedRecord(allocated.id, (current) => {
+        const candidate = normalizeAllocated({ ...current, ...payload });
+        const changes = Object.fromEntries(Object.keys(payload).filter((key) => Object.hasOwn(candidate, key))
+          .map((key) => [key, candidate[key]]));
+        delete changes.id;
+        delete changes.createdAt;
+        return { ...changes, ...allocationEditPricing(current, candidate), updatedAt: toISODate() };
+      });
+      if (!saved) {
+        sendError(response, 404, 'Alocado não encontrado.');
+        return;
+      }
+      Object.assign(allocated, saved);
+      syncAllocatedConsultantUserAfterChange(db, saved);
+      await writeDatabaseCollections(db, ['users']);
+      sendJson(response, 200, enrichAllocated(saved, db));
+      if (saved.pricing?.notices?.length) dispatchAllocationRateNotices(saved.id);
       return;
     }
 
@@ -8673,8 +8729,8 @@ async function handleApi(request, response) {
 
     if (request.method === 'POST' && pathname === '/api/timesheet-periods') {
       if (requireAdmin(response, auth.user, 'Apenas ADMIN pode abrir ou fechar períodos.')) return;
-      const payload = await readJsonBody(request);
-      const db = await readDatabaseCollections(['clients', 'timesheetPeriods']);
+      const { financialSnapshots: _untrustedSnapshots, ...payload } = await readJsonBody(request);
+      const db = await readDatabaseCollections(['clients', 'timesheetPeriods', 'allocateds', 'workHours']);
       const period = normalizeTimesheetPeriod(payload);
       if (!/^\d{4}-\d{2}$/.test(period.monthYear)) {
         sendError(response, 422, 'Informe o mês/ano do período.');
@@ -8685,6 +8741,9 @@ async function handleApi(request, response) {
         return;
       }
       const existing = db.timesheetPeriods.find((item) => item.clientId === period.clientId && item.monthYear === period.monthYear);
+      period.financialSnapshots = period.status === 'CLOSED'
+        ? existing?.financialSnapshots ?? captureTimesheetPeriodFinances(db, period, existing?.status === 'CLOSED')
+        : null;
       if (existing) Object.assign(existing, period, { id: existing.id, createdAt: existing.createdAt, updatedAt: toISODate() });
       else db.timesheetPeriods.push(period);
       await writeDatabaseCollections(db, ['timesheetPeriods']);
@@ -8800,7 +8859,7 @@ async function handleApi(request, response) {
     if (request.method === 'POST' && pathname === '/api/work-hours/finalize') {
       const payload = await readJsonBody(request);
       const monthYear = normalizeMonthYear(payload.monthYear ?? payload.mesAno);
-      const db = await readDatabaseCollections(['clients', 'users', 'allocateds', 'workHours', 'workHourClosures', 'businessCalendar']);
+      const db = await readDatabaseCollections(['clients', 'users', 'allocateds', 'workHours', 'workHourClosures', 'businessCalendar', 'timesheetPeriods']);
       const allocated = db.allocateds.find((item) => item.id === String(payload.allocatedId || payload.consultorId || '').trim());
 
       if (!allocated || allocated.active !== true) {
@@ -8816,9 +8875,10 @@ async function handleApi(request, response) {
         return;
       }
 
-      const filledDays = new Set(db.workHours
-        .filter((entry) => entry.allocatedId === allocated.id && String(entry.date || '').startsWith(`${monthYear}-`) && Number(entry.hours) > 0)
-        .map((entry) => entry.date));
+      const monthEntries = db.workHours.filter((entry) => (
+        entry.allocatedId === allocated.id && String(entry.date || '').startsWith(`${monthYear}-`)
+      ));
+      const filledDays = new Set(monthEntries.filter((entry) => Number(entry.hours) > 0).map((entry) => entry.date));
       const missingBusinessDays = businessDaysForMonth(monthYear, db.businessCalendar, allocated.clientId).filter((day) => !filledDays.has(day));
       const confirmedWithMissingDays = Boolean(payload.confirmMissingDays || payload.confirmadoComDiasEmBranco);
 
@@ -8831,6 +8891,9 @@ async function handleApi(request, response) {
       }
 
       const existing = db.workHourClosures.find((closure) => closure.allocatedId === allocated.id && closure.monthYear === monthYear);
+      const period = effectiveTimesheetPeriod(db.timesheetPeriods, allocated.clientId, monthYear);
+      const locked = period?.status === 'CLOSED';
+      const periodSnapshot = locked ? period.financialSnapshots?.[allocated.id] : null;
       const closure = normalizeWorkHourClosure({
         ...(existing || {}),
         id: existing?.id || createId('work_hour_closure', `${allocated.id}-${monthYear}`),
@@ -8840,6 +8903,8 @@ async function handleApi(request, response) {
         consultantEmail: allocated.consultantEmail,
         clientId: allocated.clientId,
         status: 'Finalizado',
+        financialSnapshot: existing?.financialSnapshot ?? periodSnapshot
+          ?? captureAllocationFinance(allocated, monthYear, monthEntries, Boolean(existing) || locked),
         missingBusinessDays,
         confirmedWithMissingDays,
         finalizedById: auth.user.id,
@@ -8861,8 +8926,8 @@ async function handleApi(request, response) {
         db.workHourClosures.push(closure);
       }
 
-      await writeDatabaseCollections(db, ['workHourClosures']);
-      sendJson(response, 200, closure);
+      await writeDatabaseDocument('workHourClosures', closure);
+      sendJson(response, 200, isConsultantUser(auth.user) ? omitFinancialSnapshot(closure) : closure);
       return;
     }
 
@@ -9145,6 +9210,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     startStatusReportReminderJob();
     startScheduledInboxEmailProcessingJob();
     startUnoBillingScheduler();
+    startAllocatedRateScheduler();
     if(productionIntake){
       const tick=()=>runDttHourlyIfEnabled().catch(error=>console.error('Rotina DTT:',error.message));
       // Check due time each minute; inbox reads run every 15 minutes and pending reminders every 6 hours.
