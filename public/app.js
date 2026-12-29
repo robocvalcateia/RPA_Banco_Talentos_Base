@@ -9398,7 +9398,8 @@ function ensureRecordObservationButtons() {
     button.dataset.recordObservationKey = config.key;
     button.textContent = 'Observações';
     button.addEventListener('click', () => openRecordObservationModal(config));
-    form.appendChild(button);
+    const actions = $('[data-record-observation-actions]', form) || form;
+    actions.appendChild(button);
   }
 }
 

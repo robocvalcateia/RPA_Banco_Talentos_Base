@@ -18,6 +18,7 @@
     const content = document.getElementById('allocatedRecordContent');
     const status = document.getElementById('allocatedRecordStatus');
     const actions = [...editor.querySelectorAll('[data-allocated-record-action]')];
+    const rateFields = [editor.elements.hourlyRate, editor.elements.saleHourlyRate];
     const rates = globalThis.AlcateiaAllocationRates;
     const labels = { rates: 'Alterar valores', history: 'Histórico de vigências', documents: 'Documentos' };
     let allocation;
@@ -41,8 +42,10 @@
     function refreshActions() {
       const editing = Boolean(selectedAllocation());
       actions.forEach((button) => { button.disabled = !editing; });
-      editor.elements.hourlyRate.readOnly = editing;
-      editor.elements.saleHourlyRate.readOnly = editing;
+      rateFields.forEach((field) => {
+        field.readOnly = editing;
+        field.title = editing ? 'Use Alterar valores para registrar a nova vigência.' : '';
+      });
     }
     window.updateAllocatedRecordActions = refreshActions;
 

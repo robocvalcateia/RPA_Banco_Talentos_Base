@@ -169,8 +169,25 @@ test('cadastro, fechamento, histórico e documentos funcionam pela API autentica
 
   const token = await qa.login('gerson@alcateiaconsulting.com.br');
   const consultantToken = await qa.login('consultor@example.test');
-  const rateUrl = '/api/allocateds/allocation/rate-periods';
+  const allocatedUrl = '/api/allocateds/allocation';
+  const rateUrl = allocatedUrl + '/rate-periods';
   const request = (url, method = 'GET', body) => qa.request(url, { token, method, body });
+
+  const created = await request('/api/allocateds', 'POST', {
+    consultant: 'Novo alocado QA', code: 'AL-03', clientId: 'client', active: false, ...newRates
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  assert.deepEqual(rates.ratePair(created.body), newRates);
+  for (const payload of [{ hourlyRate: 90 }, { saleHourlyRate: 160 }]) {
+    const rejected = await request(allocatedUrl, 'PATCH', payload);
+    assert.equal(rejected.status, 422, JSON.stringify(rejected.body));
+    assert.match(rejected.body.error, /Use Alterar valores/);
+  }
+  const edited = await request(allocatedUrl, 'PATCH', { skill: 'TOTVS Datasul' });
+  assert.equal(edited.status, 200, JSON.stringify(edited.body));
+  assert.equal(edited.body.skill, 'TOTVS Datasul');
+  assert.deepEqual(rates.ratePair(edited.body), oldRates);
+
   const closePeriod = await request('/api/timesheet-periods', 'POST', { clientId: 'client', monthYear, status: 'CLOSED' });
   assert.equal(closePeriod.status, 201, JSON.stringify(closePeriod.body));
   assert.equal(closePeriod.body.financialSnapshots.allocation.billing.total, 1040);
@@ -232,7 +249,7 @@ test('cadastro, fechamento, histórico e documentos funcionam pela API autentica
   assert.equal(await download.text(), 'Contrato');
   assert.equal((await request('/api/allocateds/other/documents/' + contract.id)).status, 404);
 
-  const inactive = await request('/api/allocateds/allocation', 'PATCH', { active: false });
+  const inactive = await request(allocatedUrl, 'PATCH', { active: false });
   assert.equal(inactive.status, 200, JSON.stringify(inactive.body));
   const history = (await request(rateUrl)).body.pricing.periods;
   assert.equal(history.find((item) => item.startDate === monthStart).endDate, today);

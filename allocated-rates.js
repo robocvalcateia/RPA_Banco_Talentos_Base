@@ -127,23 +127,15 @@ export async function saveAllocatedRatePeriod(id, payload, {
 export function allocationEditPricing(current, updated, now = new Date()) {
   const today = allocationRates.localDate(now);
   const at = now.toISOString();
-  const pair = allocationRates.ratePair(updated);
   const oldPair = allocationRates.ratePair(current);
+  if (!allocationRates.sameRates(oldPair, allocationRates.ratePair(updated))) {
+    throw error('Use Alterar valores para registrar a nova vigência.');
+  }
+
   let pricing = current.pricing;
 
   if (!current.active && updated.active && pricing?.inactiveOn) {
     pricing = allocationRates.reactivatePricing(current, today, at, randomUUID());
-  }
-
-  if (!allocationRates.sameRates(oldPair, pair)) {
-    parseRate(updated.hourlyRate, 'Valor Hora');
-    parseRate(updated.saleHourlyRate, 'Valor Venda Hora');
-    if (!updated.active && !current.active) {
-      throw error('Use Alterar valores para registrar a vigência em uma alocação inativa.');
-    }
-    pricing = allocationRates.registerPeriod({ ...current, pricing }, {
-      id: randomUUID(), startDate: today, ...pair, recordedAt: at
-    });
   }
 
   const reconciled = pricing && effectiveChanges({ ...updated, ...oldPair, active: updated.active || current.active }, pricing, now);

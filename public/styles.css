@@ -3686,6 +3686,24 @@ button[aria-label="Fechar"]:not(.surface-window-control) {
   grid-column: span 1;
 }
 
+#allocatedForm input[readonly] {
+  background: var(--surface-soft, #f1f7f6);
+  cursor: default;
+}
+
+.allocated-form-actions {
+  align-items: center;
+  display: flex;
+  gap: 10px;
+  min-width: 0;
+  overflow-x: auto;
+  padding-block: 3px 6px;
+}
+
+.allocated-form-actions > button {
+  flex: none;
+}
+
 .home-action {
   align-self: center;
   display: none;

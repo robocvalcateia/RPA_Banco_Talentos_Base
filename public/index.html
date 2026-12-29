@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;400;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="/styles.css?v=20261229-vigencias-alocados" />
+    <link rel="stylesheet" href="/styles.css?v=20261229-alocados-cadastro" />
       <link rel="stylesheet" href="/opportunity-intake.css?v=20261004" />
   </head>
   <body class="auth-locked">
@@ -1468,8 +1468,8 @@
             <label>Gestor<input name="manager" /></label>
             <label>Email Gestor<input name="managerEmail" type="email" /></label>
             <label>Fone Gestor<input name="managerPhone" /></label>
-            <button class="primary-action" type="submit">Salvar alocado</button>
-            <div class="inline-actions full">
+            <div class="allocated-form-actions full" role="group" aria-label="Ações do cadastro de alocado" data-record-observation-actions>
+              <button class="primary-action" type="submit">Salvar alocado</button>
               <button class="secondary-action" type="button" data-allocated-record-action="rates" disabled>Alterar valores</button>
               <button class="secondary-action" type="button" data-allocated-record-action="history" disabled>Histórico de vigências</button>
               <button class="secondary-action" type="button" data-allocated-record-action="documents" disabled>Documentos</button>
@@ -2173,7 +2173,7 @@
     <script src="/opportunity-intake.js?v=20261004"></script>
     <script src="/allocated-monthly.js?v=20261209-fechamento-mensal"></script>
     <script src="/allocated-rates-core.js?v=20261229-vigencias-alocados"></script>
-    <script src="/allocated-records.js?v=20261229-vigencias-alocados"></script>
-    <script src="/app.js?v=20261229-vigencias-alocados"></script>
+    <script src="/allocated-records.js?v=20261229-alocados-cadastro"></script>
+    <script src="/app.js?v=20261229-alocados-cadastro"></script>
   </body>
 </html>
