@@ -5,7 +5,7 @@ import { handleAllocatedMonthly } from './allocated-monthly.js';
 import { handleAllocationDocuments } from './allocated-attachments.js';
 import {
   allocationEditPricing, allocationUserFields, captureAllocationFinance, captureTimesheetPeriodFinances,
-  dispatchAllocationRateNotices, omitFinancialSnapshot, saveAllocatedRatePeriod, startAllocatedRateScheduler
+  allocatedRateHealth, dispatchAllocationRateNotices, omitFinancialSnapshot, saveAllocatedRatePeriod, startAllocatedRateScheduler
 } from './allocated-rates.js';
 import { createIntakeStore, matchIntakeCandidates } from './opportunity-intake.js';
 import { createMongoIntakeAdapter } from './intake-mongo.js';
@@ -305,7 +305,7 @@ const UPLOAD_DIR = path.join(PUBLIC_DIR, 'uploads');
 const LEGACY_PROCESSOR_DIR = path.join(__dirname, 'legacy_banco_talentos');
 const CURRICULUM_TEMPLATE_DIR = path.join(__dirname, 'assets', 'templates', 'dtt');
 const ALLOCATED_TEMPLATE_DIR = path.join(__dirname, 'assets', 'templates', 'allocateds');
-const APP_VERSION = '20261214-uno-agenda-diaria';
+const APP_VERSION = '20261229-vigencias-alocados';
 const ALCATEIA_EMAIL_DOMAIN = 'alcateiaconsulting.com.br';
 const PRODUCTION_RENDER_SERVICE = 'rpa-banco-talentos-5v5r';
 const PRODUCTION_RENDER_HOST = 'rpa-banco-talentos-5v5r.onrender.com';
@@ -4845,7 +4845,8 @@ async function handleApi(request, response) {
     if (request.method === 'GET' && pathname === '/api/health') {
       sendJson(response, 200, {
         ok: true,
-        version: APP_VERSION
+        version: APP_VERSION,
+        allocatedRateCheck: allocatedRateHealth()
       });
       return;
     }

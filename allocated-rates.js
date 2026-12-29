@@ -6,6 +6,15 @@ import { getSmtpConfigFromEnv, sendMail } from './smtp.js';
 export const allocationRates = globalThis.AlcateiaAllocationRates;
 const retryInterval = 15 * 60_000;
 const checkInterval = 5 * 60_000;
+let lastDailyRateCheck = null;
+
+export function allocatedRateHealth(now = new Date()) {
+  const completedToday = lastDailyRateCheck?.date === allocationRates.localDate(now);
+  return {
+    completedToday,
+    notificationsReady: completedToday && lastDailyRateCheck.notificationsReady
+  };
+}
 
 function error(message, statusCode = 422) {
   return Object.assign(new Error(message), { statusCode });
@@ -280,8 +289,11 @@ export function startAllocatedRateScheduler() {
       const result = await runAllocatedRateCheck({ now, reconcile: dailyCheck });
       if (dailyCheck) {
         const { users } = await readDatabaseCollections(['users']);
+        const smtpReady = smtpConfigured(getSmtpConfigFromEnv());
+        const adminCount = rateAdminRecipients(users).length;
+        lastDailyRateCheck = { date: today, notificationsReady: smtpReady && adminCount > 0 };
         console.info('[allocated-rates] Checagem diária concluída:', today, '(America/Sao_Paulo)',
-          'SMTP configurado:', smtpConfigured(getSmtpConfigFromEnv()), 'ADM ativos com e-mail:', rateAdminRecipients(users).length);
+          'SMTP configurado:', smtpReady, 'ADM ativos com e-mail:', adminCount);
       }
       checkedOn = today;
       if (result.changed || result.notified) {
