@@ -8,6 +8,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;400;600;700&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="/styles.css?v=20261229-alocados-cadastro" />
+    <link rel="stylesheet" href="/crm.css?v=20261229-crm-deals" />
       <link rel="stylesheet" href="/opportunity-intake.css?v=20261004" />
   </head>
   <body class="auth-locked">
@@ -89,6 +90,7 @@
           </button>
           <div class="nav-submenu" data-nav-submenu="deals" hidden>
             <button class="nav-item nav-subitem" data-view="opportunities" data-parent-group="deals">Oportunidades</button>
+            <button class="nav-item nav-subitem" data-view="crm" data-parent-group="deals">CRM</button>
             <button class="nav-item nav-subitem" data-view="opportunityIntake" data-parent-group="deals" data-local-intake hidden>Solicitações DTT</button><button class="nav-item nav-subitem" data-view="cvFilters" data-parent-group="deals">Filtro de CVs</button>
             <button class="nav-item nav-subitem" data-view="selectedCandidates" data-parent-group="deals">Candidatos Selecionados</button>
             <button class="nav-item nav-subitem" data-view="candidates" data-parent-group="deals">Candidatos Entrevistados</button>
@@ -810,6 +812,19 @@
               <tbody id="clientTable"></tbody>
             </table>
           </div>
+        </section>
+      </section>
+
+      <section class="view" id="crm">
+        <section class="panel crm-workspace">
+          <div class="panel-heading crm-workspace-heading">
+            <div><h2>CRM</h2><span id="crmCount" aria-live="polite"></span></div>
+            <div class="crm-actions" id="crmToolbar"></div>
+          </div>
+          <nav class="crm-navigation" id="crmNavigation" aria-label="Navegação do CRM"></nav>
+          <div id="crmFilters"></div>
+          <p id="crmStatus" class="crm-status" role="status" aria-live="polite"></p>
+          <div id="crmContent"></div>
         </section>
       </section>
 
@@ -2167,6 +2182,17 @@
       </section>
     </div>
 
+    <div class="modal-backdrop hidden" id="crmDialog" role="dialog" aria-modal="true" aria-labelledby="crmDialogTitle">
+      <section class="modal-card crm-dialog-card">
+        <div class="modal-heading">
+          <div><h2 id="crmDialogTitle"></h2><span id="crmDialogSummary"></span></div>
+          <button class="secondary-action" type="button" data-crm-action="close">Voltar</button>
+        </div>
+        <p id="crmDialogStatus" class="crm-status" role="status" aria-live="polite"></p>
+        <div id="crmDialogContent"></div>
+      </section>
+    </div>
+
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
     <script src="/vendor/fflate.js"></script>
     <script src="/email-logs.js?v=20260925-email-log"></script>
@@ -2174,6 +2200,8 @@
     <script src="/allocated-monthly.js?v=20261209-fechamento-mensal"></script>
     <script src="/allocated-rates-core.js?v=20261229-vigencias-alocados"></script>
     <script src="/allocated-records.js?v=20261229-alocados-cadastro"></script>
-    <script src="/app.js?v=20261229-alocados-cadastro"></script>
+    <script src="/crm-core.js?v=20261229-crm-deals"></script>
+    <script src="/crm.js?v=20261229-crm-deals"></script>
+    <script src="/app.js?v=20261229-crm-deals"></script>
   </body>
 </html>

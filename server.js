@@ -2,6 +2,7 @@ import { startUnoBillingScheduler, runUnoBilling, unoBillingStatus } from './uno
 import { writeEmailLog, readEmailLogs, readCandidateFitLogs, lifecycleLog, legacyEmailLogs, queryEmailLogs, receivedMessageLog } from './email-logs.js';
 import http from 'node:http';
 import { handleAllocatedMonthly } from './allocated-monthly.js';
+import { handleCrm } from './crm-api.js';
 import { handleAllocationDocuments } from './allocated-attachments.js';
 import {
   allocationEditPricing, allocationUserFields, captureAllocationFinance, captureTimesheetPeriodFinances,
@@ -305,7 +306,7 @@ const UPLOAD_DIR = path.join(PUBLIC_DIR, 'uploads');
 const LEGACY_PROCESSOR_DIR = path.join(__dirname, 'legacy_banco_talentos');
 const CURRICULUM_TEMPLATE_DIR = path.join(__dirname, 'assets', 'templates', 'dtt');
 const ALLOCATED_TEMPLATE_DIR = path.join(__dirname, 'assets', 'templates', 'allocateds');
-const APP_VERSION = '20261229-alocados-cadastro';
+const APP_VERSION = '20261229-crm-deals';
 const ALCATEIA_EMAIL_DOMAIN = 'alcateiaconsulting.com.br';
 const PRODUCTION_RENDER_SERVICE = 'rpa-banco-talentos-5v5r';
 const PRODUCTION_RENDER_HOST = 'rpa-banco-talentos-5v5r.onrender.com';
@@ -5073,6 +5074,11 @@ async function handleApi(request, response) {
     }
     if (isConsultantUser(auth.user) && !consultantCanAccessApi(pathname, request.method)) {
       sendError(response, 403, 'Perfil consultor tem acesso apenas ao Status Report e aos próprios apontamentos de Billing.');
+      return;
+    }
+
+    if (pathname === '/api/crm' || pathname.startsWith('/api/crm/')) {
+      await handleCrm(request, response, route, auth.user, { sendJson, readJsonBody, readRequestBodyBuffer });
       return;
     }
 

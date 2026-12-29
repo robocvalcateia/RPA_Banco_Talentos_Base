@@ -52,6 +52,7 @@ const state = {
   activeFormsPanel: 'request',
   activeBillingReportPanel: 'query',
   activeStatusReportPanel: 'editor',
+  activeCrmPanel: 'overview',
   statusReportDeepLinkId: '',
   launcherReturnNodeId: 'root',
   activeLauncherNodeId: 'root',
@@ -213,6 +214,7 @@ let curriculumOpportunityRequest = 0;
 let inboxStatusGeneration = 0;
 let inboxPollTimer;
 let inboxSubmitting = false;
+let crmWorkspace;
 
 function invalidateWorkspaceViews() {
   workspaceGeneration += 1;
@@ -222,6 +224,7 @@ function invalidateWorkspaceViews() {
 
 function clearWorkspaceData() {
   invalidateWorkspaceViews();
+  crmWorkspace?.reset();
   stopInboxStatusPolling();
   inboxSubmitting = false;
   for (const key of workspaceDataKeys) state[key] = [];
@@ -233,6 +236,7 @@ function clearWorkspaceData() {
   state.emailProcessing = null;
   state.statusReportMessagesFetched = false;
   state.activeView = 'dashboard';
+  state.activeCrmPanel = 'overview';
   state.navigationHistory = [];
   state.activeLauncherNodeId = 'root';
   state.curriculumSearch = { name: '', skills: '', hasSearched: false, items: [] };
@@ -320,6 +324,7 @@ const viewTitles = {
   financeProjection: 'Financeiro/Projeção',
   forms: 'Formulários',
   opportunities: 'Deals/Oportunidades',
+  crm: 'Deals/CRM',
   candidatePool: 'Contratos/Bolsão de Candidatos',
   huntings: 'Contratos/Huntings',
   rateCards: 'Contratos/Rate Cards',
@@ -349,8 +354,8 @@ const launcherNodes = {
   deals: {
     label: 'Deals',
     eyebrow: 'Seção',
-    description: 'Oportunidades, candidatos e filtros de CV',
-    children: ['opportunities', 'cvFilters', 'dealCandidates']
+    description: 'Oportunidades, CRM, candidatos e filtros de CV',
+    children: ['opportunities', 'crm', 'cvFilters', 'dealCandidates']
   },
   dealCandidates: {
     label: 'Candidatos',
@@ -421,6 +426,12 @@ const launcherNodes = {
     eyebrow: 'Deals',
     description: 'Pipeline, status, responsáveis e fechamento',
     view: 'opportunities'
+  },
+  crm: {
+    label: 'CRM',
+    eyebrow: 'Deals',
+    description: 'Carteira comercial, contatos e funil de vendas',
+    view: 'crm'
   },
   candidatePool: {
     label: 'Bolsão de Candidatos',
@@ -976,7 +987,11 @@ async function apiDownload(path, options = {}) {
   const blob = await response.blob();
   const disposition = response.headers.get('content-disposition') || '';
   const match = disposition.match(/filename="?([^";]+)"?/i);
-  const filename = match?.[1] || 'curriculo.docx';
+  let filename = match?.[1] || 'curriculo.docx';
+  const encodedFilename = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+  if (encodedFilename) {
+    try { filename = decodeURIComponent(encodedFilename); } catch {}
+  }
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
@@ -9786,6 +9801,7 @@ function workspacePanel(viewId) {
   if (viewId === 'forms') return state.activeFormsPanel;
   if (viewId === 'billingReport') return state.activeBillingReportPanel;
   if (viewId === 'statusReports') return state.activeStatusReportPanel;
+  if (viewId === 'crm') return state.activeCrmPanel;
   return '';
 }
 
@@ -9865,6 +9881,7 @@ function showView(viewId, options = {}) {
     if (viewId === 'forms') state.activeFormsPanel = options.panel;
     if (viewId === 'billingReport') state.activeBillingReportPanel = options.panel;
     if (viewId === 'statusReports') state.activeStatusReportPanel = options.panel;
+    if (viewId === 'crm') state.activeCrmPanel = options.panel;
   }
   state.activeView = viewId;
   $$('.view').forEach((view) => view.classList.toggle('active', view.id === viewId));
@@ -9882,6 +9899,17 @@ function showView(viewId, options = {}) {
   if (viewId === 'statusReportParameters') renderStatusReportParameters();
   window.setTimeout(() => maximizeActiveViewPrimaryPanel(viewId), 0);
   window.scrollTo({ top: Number(options.restoreScrollY || 0), behavior: options.restoreScrollY ? 'auto' : 'smooth' });
+
+  if (viewId === 'crm') {
+    if (!crmWorkspace) {
+      toast('Não foi possível carregar o CRM. Atualize a página.');
+      return Promise.resolve(false);
+    }
+    return crmWorkspace.open(state.activeCrmPanel).then((ready) => {
+      if (ready && state.activeView === 'crm' && options.restoreScrollY) window.scrollTo({ top: options.restoreScrollY });
+      return ready;
+    });
+  }
 
   if (loadedWorkspaceViews.has(viewId) || !session.token) {
     if (viewId === 'curriculums') pollInboxProcessing();
@@ -14048,6 +14076,11 @@ function syncCandidateNameFromCurriculum(curriculumId = $('#candidateForm select
   }
 }
 
+crmWorkspace = window.bindAlcateiaCrm?.({
+  api, apiDownload, escapeHtml, openSurfaceDialog, closeSurfaceDialog,
+  navigate: (panel) => showView('crm', { panel }),
+  userName: () => state.currentUser?.name || session.user?.name || ''
+});
 bindNavigation();
 bindForms();
 bindAuth();
