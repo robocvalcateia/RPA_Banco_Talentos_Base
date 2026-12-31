@@ -53,7 +53,9 @@ const state = {
   activeBillingReportPanel: 'query',
   activeStatusReportPanel: 'editor',
   activeCrmPanel: 'overview',
-  statusReportDeepLinkId: '',
+  statusReportDeepLink: null,
+  statusReportDraft: null,
+  statusReportPending: null,
   launcherReturnNodeId: 'root',
   activeLauncherNodeId: 'root',
   pendingWonOpportunitySave: null,
@@ -235,6 +237,11 @@ function clearWorkspaceData() {
   state.talentStats = {};
   state.emailProcessing = null;
   state.statusReportMessagesFetched = false;
+  state.activeStatusReportPanel = 'editor';
+  state.statusReportDeepLink = null;
+  state.statusReportDraft = null;
+  state.statusReportPending = null;
+  state.editing.statusReportId = '';
   state.activeView = 'dashboard';
   state.activeCrmPanel = 'overview';
   state.navigationHistory = [];
@@ -282,9 +289,18 @@ function applyInitialRoute() {
   const viewId = params.get('view');
   const formsPanel = params.get('panel');
 
+  if (viewId === 'statusReports' && !isCurrentUserAdmin()) {
+    const id = params.get('reportId') || '';
+    const allocatedId = params.get('allocatedId') || '';
+    const month = params.get('month') || '';
+    if (id || allocatedId) state.statusReportDeepLink = { id, allocatedId, month };
+  }
+
   if (isCurrentUserConsultant()) {
     if (viewId === 'billingReport' && (!formsPanel || formsPanel === 'entry') && canAccessView('billingReport')) {
       showView('billingReport', { panel: 'entry' });
+    } else if (viewId === 'statusReports') {
+      showView('statusReports', { panel: 'consultant' });
     } else {
       showView('dashboard');
     }
@@ -301,7 +317,6 @@ function applyInitialRoute() {
 
   if (viewId === 'statusReports' && ['editor', 'consultant'].includes(formsPanel)) {
     state.activeStatusReportPanel = formsPanel;
-    state.statusReportDeepLinkId = params.get('reportId') || '';
   }
 
   if (viewId && viewTitles[viewId]) {
@@ -7025,10 +7040,8 @@ function currentConsultantStatusReports() {
     .sort((first, second) => String(second.referenceMonth || second.reportDate || '').localeCompare(String(first.referenceMonth || first.reportDate || '')));
 }
 
-function currentConsultantDraftReport() {
-  const allocated = activeAllocatedsForCurrentUser()[0];
+function currentConsultantDraftReport(allocated = activeAllocatedsForCurrentUser()[0], month = currentStatusReportMonthKey()) {
   const client = state.clients.find((item) => item.id === allocated?.clientId);
-  const month = currentStatusReportMonthKey();
   return {
     id: '',
     allocatedId: allocated?.id || '',
@@ -7603,6 +7616,7 @@ function statusReportDeliveryStatus(report = {}) {
 
 function statusReportPanelMode() {
   if (isCurrentUserConsultant()) return 'consultant';
+  if (isCurrentUserAdmin()) return 'editor';
   return ['editor', 'consultant'].includes(state.activeStatusReportPanel)
     ? state.activeStatusReportPanel
     : 'editor';
@@ -7622,7 +7636,6 @@ function setStatusReportFormReadOnlyForConsultant() {
       field.readOnly = consultantMode;
     }
   });
-  $('#statusReportClearButton')?.toggleAttribute('hidden', consultantMode);
   const submitButton = $('button[type="submit"]', form);
   if (submitButton && consultantMode) submitButton.textContent = 'Salvar atualização do mês';
 }
@@ -7652,7 +7665,7 @@ function statusReportPayloadFromForm(form) {
     ? state.statusReports.find((report) => report.id === state.editing.statusReportId)
     : null;
   const consultantDraft = statusReportPanelMode() === 'consultant'
-    ? (current || currentConsultantStatusReports().at(0) || currentConsultantDraftReport())
+    ? (current || state.statusReportDraft || currentConsultantDraftReport())
     : null;
   if (consultantDraft) {
     payload.allocatedId = payload.allocatedId || consultantDraft.allocatedId || '';
@@ -7890,20 +7903,131 @@ function renderStatusReportOptions() {
 function renderStatusReports() {
   const panelMode = statusReportPanelMode();
   state.activeStatusReportPanel = panelMode;
+  updateStatusReportPanelVisibility();
   const billingButton = $('#statusReportBillingButton');
   if (billingButton) billingButton.hidden = !isCurrentUserConsultant() || !canAccessView('billingReport');
   renderStatusReportOptions();
   renderSavedStatusReports();
-  if (panelMode === 'consultant' && !state.editing.statusReportId) {
-    const targetReport = state.statusReports.find((report) => report.id === state.statusReportDeepLinkId)
-      || currentConsultantStatusReports().at(0)
-      || currentConsultantDraftReport();
-    if (targetReport) {
-      loadStatusReportForEdit(targetReport);
-      state.statusReportDeepLinkId = '';
+  if (state.activeView === 'statusReports' && panelMode === 'consultant' && loadedWorkspaceViews.has('statusReports')
+    && !state.editing.statusReportId && !state.statusReportDraft) {
+    const reports = currentConsultantStatusReports();
+    const target = state.statusReportDeepLink;
+    state.statusReportDeepLink = null;
+    const month = currentStatusReportMonthKey();
+    let report;
+    if (target?.id) {
+      report = reports.find((item) => item.id === target.id);
+    } else if (target?.allocatedId) {
+      const allocated = activeAllocatedsForCurrentUser().find((item) => item.id === target.allocatedId);
+      if (allocated && /^\d{4}-(0[1-9]|1[0-2])$/.test(target.month) && target.month <= month) {
+        report = reports.find((item) => item.allocatedId === allocated.id && item.referenceMonth === target.month)
+          || currentConsultantDraftReport(allocated, target.month);
+      }
+    } else {
+      report = reports.find((item) => item.referenceMonth === month) || currentConsultantDraftReport();
     }
+    if (report) loadStatusReportForEdit(report);
+    else toast('O relatório solicitado não está disponível para este acesso.');
   }
   setStatusReportFormReadOnlyForConsultant();
+}
+
+function updateStatusReportPanelVisibility() {
+  const pending = $('#statusReportPendingPanel');
+  const editor = $('#statusReportEditorPanel');
+  const showPending = isCurrentUserAdmin() && !state.editing.statusReportId;
+  if (pending) pending.hidden = !showPending;
+  if (editor) editor.hidden = showPending;
+  if (pending && showPending && state.activeView === 'statusReports' && !state.statusReportPending) {
+    void loadPendingStatusReports(currentStatusReportMonthKey());
+  }
+}
+
+function updatePendingStatusReportSelection() {
+  const pending = state.statusReportPending;
+  if (!pending) return;
+  const { rows, selected, busy } = pending;
+  const selectAll = $('#statusReportPendingAll');
+  selectAll.checked = rows.length > 0 && rows.every((row) => selected.has(row.allocatedId));
+  selectAll.indeterminate = selected.size > 0 && !selectAll.checked;
+  selectAll.disabled = busy || !rows.length;
+  $('#statusReportPendingSelected').textContent = `${selected.size} selecionado(s)`;
+  $('#statusReportPendingEmail').disabled = busy || !rows.some((row) => selected.has(row.allocatedId) && row.canEmail);
+  $('#statusReportPendingWhatsapp').disabled = busy || !rows.some((row) => selected.has(row.allocatedId) && row.canWhatsapp);
+  $('#statusReportPendingMonth').disabled = busy;
+}
+
+function renderPendingStatusReports() {
+  const pending = state.statusReportPending;
+  const table = $('#statusReportPendingTable');
+  if (!pending || !table) return;
+  const { rows, selected, busy, loading, error } = pending;
+  const count = $('#statusReportPendingCount');
+  count.textContent = loading ? 'Consultando pendências…' : `${rows.length} pendência(s)`;
+  table.innerHTML = rows.length ? rows.map((row) => `
+    <tr>
+      <td><input type="checkbox" value="${escapeHtml(row.allocatedId)}" data-pending-status-report
+        aria-label="Selecionar ${escapeHtml([row.consultantName, row.clientName].filter(Boolean).join(' — '))}"
+        ${selected.has(row.allocatedId) ? 'checked' : ''} ${busy ? 'disabled' : ''} /></td>
+      <td><strong>${escapeHtml(row.consultantName || 'Consultor')}</strong></td>
+      <td>${escapeHtml(row.clientName || '—')}</td>
+      <td>${[row.canEmail && 'E-mail', row.canWhatsapp && 'WhatsApp'].filter(Boolean).join(' e ') || 'Sem contato válido'}</td>
+    </tr>
+  `).join('') : `<tr><td colspan="4">${escapeHtml(error || (loading ? 'Carregando…' : 'Nenhuma pendência na competência selecionada.'))}</td></tr>`;
+  updatePendingStatusReportSelection();
+}
+
+async function loadPendingStatusReports(month) {
+  const monthField = $('#statusReportPendingMonth');
+  monthField.max = currentStatusReportMonthKey();
+  monthField.value = month;
+  $('#statusReportPendingFeedback').replaceChildren();
+  const pending = { month, rows: [], selected: new Set(), loading: Boolean(month), busy: false, error: '' };
+  state.statusReportPending = pending;
+  if (!month) pending.error = 'Selecione a competência.';
+  renderPendingStatusReports();
+  if (!month) return;
+  try {
+    const result = await api(`/api/status-reports/pending?month=${encodeURIComponent(month)}`);
+    pending.rows = result.rows;
+  } catch (error) {
+    pending.error = error.message || 'Não foi possível consultar as pendências.';
+  } finally {
+    pending.loading = false;
+    if (state.statusReportPending === pending) renderPendingStatusReports();
+  }
+}
+
+async function contactPendingStatusReports(channel) {
+  const pending = state.statusReportPending;
+  if (!pending || pending.busy || !pending.selected.size || !isCurrentUserAdmin()) return;
+  pending.busy = true;
+  const feedback = $('#statusReportPendingFeedback');
+  feedback.textContent = channel === 'email' ? 'Enviando e-mails…' : 'Preparando as mensagens…';
+  renderPendingStatusReports();
+  try {
+    const response = await api('/api/status-reports/pending', {
+      method: 'POST', body: JSON.stringify({ month: pending.month, channel, allocatedIds: [...pending.selected] })
+    });
+    if (state.statusReportPending !== pending) return;
+    const results = response.results;
+    const sent = results.filter((row) => row.status === 'sent').length;
+    const ready = results.filter((row) => row.status === 'ready');
+    const incomplete = results.filter((row) => !['sent', 'ready'].includes(row.status));
+    const completed = new Set(results.filter((row) => row.status === 'no-longer-pending').map((row) => row.allocatedId));
+    pending.rows = pending.rows.filter((row) => !completed.has(row.allocatedId));
+    for (const row of results) {
+      if (row.status !== 'failed' && row.status !== 'unavailable') pending.selected.delete(row.allocatedId);
+    }
+    feedback.innerHTML = `<p>${channel === 'email' ? `${sent} e-mail(s) enviado(s).` : `${ready.length} mensagem(ns) preparada(s). Abra cada conversa para enviar.`}</p>
+      ${ready.length ? `<ul class="status-report-pending-links">${ready.map((row) => `<li><a class="link-action" href="${escapeHtml(row.url)}" target="_blank" rel="noopener noreferrer">Abrir WhatsApp de ${escapeHtml(row.consultantName)}${row.clientName ? ` — ${escapeHtml(row.clientName)}` : ''}</a></li>`).join('')}</ul>` : ''}
+      ${incomplete.length ? `<ul>${incomplete.map((row) => `<li>${escapeHtml(row.consultantName)} — ${escapeHtml(row.detail)}</li>`).join('')}</ul>` : ''}`;
+  } catch (error) {
+    if (state.statusReportPending === pending) feedback.textContent = error.message || 'Não foi possível concluir a operação.';
+  } finally {
+    pending.busy = false;
+    if (state.statusReportPending === pending) renderPendingStatusReports();
+  }
 }
 
 function renderSavedStatusReports() {
@@ -7982,6 +8106,8 @@ function loadStatusReportForEdit(report, previewOnly = false) {
     governanceNote: report.governanceNote
   }, previewOnly ? 'Salvar status report' : 'Atualizar status report');
   state.editing.statusReportId = previewOnly ? '' : report.id;
+  state.statusReportDraft = report.id ? null : report;
+  updateStatusReportPanelVisibility();
   syncStatusReportClientName();
   setStatusReportFormReadOnlyForConsultant();
   toast(previewOnly ? 'Status report aberto para visualizacao.' : 'Status report carregado para edicao.');
@@ -8003,6 +8129,7 @@ function clearStatusReportForm() {
   if (!form) return;
   form.reset();
   state.editing.statusReportId = '';
+  state.statusReportDraft = null;
   const governance = form.elements.governanceNote;
   if (governance) governance.value = '';
   syncStatusReportClientName();
@@ -9850,6 +9977,7 @@ function clearWorkspaceEntry(viewId) {
   }
   if (viewId === 'statusReports') {
     clearStatusReportForm();
+    state.statusReportPending = null;
     if ($('#statusReportSavedMonth')) $('#statusReportSavedMonth').value = '';
     clearStatusReportBatchLinks();
   }
@@ -9950,6 +10078,7 @@ async function goBackOneScreen() {
     return;
   }
   if (state.activeView === 'curriculums') state.cvReturnContext = null;
+  if (state.activeView === 'statusReports' && (previous.editor || previous.viewId !== 'statusReports')) clearStatusReportForm();
   const restored = await showView(previous.viewId, {
     skipHistory: true, restoreEntry: true, restoreScrollY: previous.scrollY, panel: previous.panel
   });
@@ -12457,6 +12586,22 @@ function bindWorkHourActions() {
 }
 
 function bindStatusReportActions() {
+  $('#statusReportPendingMonth')?.addEventListener('change', (event) => loadPendingStatusReports(event.currentTarget.value));
+  $('#statusReportPendingAll')?.addEventListener('change', (event) => {
+    const pending = state.statusReportPending;
+    if (!pending || pending.busy) return;
+    pending.selected = new Set(event.currentTarget.checked ? pending.rows.map((row) => row.allocatedId) : []);
+    renderPendingStatusReports();
+  });
+  $('#statusReportPendingTable')?.addEventListener('change', (event) => {
+    const pending = state.statusReportPending;
+    if (!pending || pending.busy || !event.target.matches('[data-pending-status-report]')) return;
+    if (event.target.checked) pending.selected.add(event.target.value);
+    else pending.selected.delete(event.target.value);
+    updatePendingStatusReportSelection();
+  });
+  $('#statusReportPendingEmail')?.addEventListener('click', () => contactPendingStatusReports('email'));
+  $('#statusReportPendingWhatsapp')?.addEventListener('click', () => contactPendingStatusReports('whatsapp'));
   $('#statusReportBillingButton')?.addEventListener('click', () => {
     void showView('billingReport', { panel: 'entry' });
   });
@@ -12472,6 +12617,7 @@ function bindStatusReportActions() {
     const form = event.currentTarget;
     const submitButton = $('button[type="submit"]', form);
     const editingId = state.editing.statusReportId;
+    if (isCurrentUserAdmin() && !editingId) return;
     const payload = statusReportPayloadFromForm(form);
     if (statusReportPanelMode() !== 'consultant') delete payload.clientName;
     if (statusReportPanelMode() === 'consultant') {
@@ -12499,7 +12645,6 @@ function bindStatusReportActions() {
     }
   });
 
-  $('#statusReportClearButton')?.addEventListener('click', clearStatusReportForm);
   $('#statusReportDownloadImageButton')?.addEventListener('click', async (event) => {
     const button = event.currentTarget;
     const originalText = setSubmitButtonBusy(button, 'Gerando imagem...');

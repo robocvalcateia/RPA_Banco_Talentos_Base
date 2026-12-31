@@ -9,7 +9,7 @@ const styles = readFileSync(new URL('../public/styles.css', import.meta.url), 'u
 test('todas as tabelas estaticas estao dentro de uma area horizontal monitorada', () => {
   const tableCount = (html.match(/<table\b/g) || []).length;
   const tableWrapCount = (html.match(/class="[^"]*table-wrap/g) || []).length;
-  assert.equal(tableCount, 27);
+  assert.equal(tableCount, 28);
   assert.equal(tableWrapCount, tableCount);
 });
 

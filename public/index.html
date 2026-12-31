@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;400;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="/styles.css?v=20261229-alocados-cadastro" />
+    <link rel="stylesheet" href="/styles.css?v=20261231-status-report-pendencias" />
     <link rel="stylesheet" href="/crm.css?v=20261229-crm-deals" />
       <link rel="stylesheet" href="/opportunity-intake.css?v=20261004" />
   </head>
@@ -1709,7 +1709,36 @@
       </section>
 
       <section class="view" id="statusReports">
-        <section class="panel status-report-editor-panel">
+        <section class="panel status-report-pending-panel" id="statusReportPendingPanel" hidden>
+          <div class="panel-heading">
+            <div>
+              <h2>Status Report</h2>
+              <span id="statusReportPendingCount" aria-live="polite">Pendências do mês</span>
+            </div>
+          </div>
+          <div class="filter-bar status-report-pending-controls">
+            <label>Competência <input id="statusReportPendingMonth" type="month" required /></label>
+            <button id="statusReportPendingEmail" type="button" class="primary-action" disabled>Enviar e-mail</button>
+            <button id="statusReportPendingWhatsapp" type="button" class="secondary-action" disabled>Preparar WhatsApp</button>
+            <span id="statusReportPendingSelected" aria-live="polite"></span>
+          </div>
+          <div id="statusReportPendingFeedback" aria-live="polite"></div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th><label class="checkbox-field"><input id="statusReportPendingAll" type="checkbox" disabled /> Selecionar todos</label></th>
+                  <th>Consultor</th>
+                  <th>Cliente</th>
+                  <th>Canais disponíveis</th>
+                </tr>
+              </thead>
+              <tbody id="statusReportPendingTable"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="panel status-report-editor-panel" id="statusReportEditorPanel" hidden>
           <div class="panel-heading">
             <div>
               <h2>Status Report</h2>
@@ -1765,7 +1794,6 @@
               <textarea name="governanceNote" rows="2" required placeholder="Observações de governança do período"></textarea>
             </label>
             <button class="primary-action" type="submit">Salvar status report</button>
-            <button class="secondary-action" id="statusReportClearButton" type="button">Novo report</button>
             <button class="secondary-action" id="statusReportDownloadImageButton" type="button">Baixar imagem</button>
           </form>
         </section>
@@ -2202,6 +2230,6 @@
     <script src="/allocated-records.js?v=20261229-alocados-cadastro"></script>
     <script src="/crm-core.js?v=20261229-crm-deals"></script>
     <script src="/crm.js?v=20261229-crm-deals"></script>
-    <script src="/app.js?v=20261229-crm-deals"></script>
+    <script src="/app.js?v=20261231-status-report-pendencias"></script>
   </body>
 </html>

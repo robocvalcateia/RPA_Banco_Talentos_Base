@@ -282,6 +282,7 @@ import {
   statusReportDraftPlan,
   statusReportDraftRequestLimit
 } from './status-report-drafts.js';
+import { isStatusReportMonth, pendingStatusReports } from './status-report-pending.js';
 import {
   CURRICULUM_BOOTSTRAP_PROJECTION,
   createCurriculumInMongo,
@@ -306,7 +307,7 @@ const UPLOAD_DIR = path.join(PUBLIC_DIR, 'uploads');
 const LEGACY_PROCESSOR_DIR = path.join(__dirname, 'legacy_banco_talentos');
 const CURRICULUM_TEMPLATE_DIR = path.join(__dirname, 'assets', 'templates', 'dtt');
 const ALLOCATED_TEMPLATE_DIR = path.join(__dirname, 'assets', 'templates', 'allocateds');
-const APP_VERSION = '20261229-crm-deals';
+const APP_VERSION = '20261231-status-report-pendencias';
 const ALCATEIA_EMAIL_DOMAIN = 'alcateiaconsulting.com.br';
 const PRODUCTION_RENDER_SERVICE = 'rpa-banco-talentos-5v5r';
 const PRODUCTION_RENDER_HOST = 'rpa-banco-talentos-5v5r.onrender.com';
@@ -683,6 +684,9 @@ function buildStatusReportUrl(report) {
   url.searchParams.set('panel', 'consultant');
   if (report?.id) {
     url.searchParams.set('reportId', report.id);
+  } else if (report?.allocatedId && report?.referenceMonth) {
+    url.searchParams.set('allocatedId', report.allocatedId);
+    url.searchParams.set('month', report.referenceMonth);
   }
   return url.toString();
 }
@@ -1463,6 +1467,38 @@ async function sendStatusReportConsultantEmail(args) {
   const { to, subject, text } = message;
   await sendMail({ ...config, to, subject, text });
   return { sent: true, to };
+}
+
+const pendingStatusReportEmailsInFlight = new Set();
+
+async function notifyPendingStatusReport(row, month, channel, smtp) {
+  const { allocatedId, consultantName, clientName, reportId, email, phone } = row;
+  const result = { allocatedId, consultantName, clientName };
+  const period = monthLabelFromKey(month);
+  const link = buildStatusReportUrl({ id: reportId, allocatedId, referenceMonth: month });
+  const allocationLabel = clientName ? ` da sua alocação em ${clientName}` : '';
+  const text = `Olá, ${consultantName}.\n\nSeu Status Report de ${period}${allocationLabel} está pendente. Por favor, acesse o link para preencher e salvar o relatório.\n\n${link}\n\nEquipe Alcateia`;
+
+  if (channel === 'whatsapp') {
+    return phone
+      ? { ...result, status: 'ready', url: `https://wa.me/${phone}?text=${encodeURIComponent(text)}` }
+      : { ...result, status: 'unavailable', detail: 'Celular com DDD ausente ou inválido.' };
+  }
+
+  if (!email) return { ...result, status: 'unavailable', detail: 'E-mail ausente ou inválido.' };
+  const key = `${month}|${allocatedId}`;
+  if (pendingStatusReportEmailsInFlight.has(key)) {
+    return { ...result, status: 'unavailable', detail: 'Já há um envio em andamento para este relatório.' };
+  }
+  pendingStatusReportEmailsInFlight.add(key);
+  try {
+    await sendMail({ ...smtp, to: email, subject: `Alcateia | Status Report pendente de ${period}`, text });
+    return { ...result, status: 'sent' };
+  } catch {
+    return { ...result, status: 'failed', detail: 'O servidor de e-mail não confirmou o envio.' };
+  } finally {
+    pendingStatusReportEmailsInFlight.delete(key);
+  }
 }
 
 function statusReportCycleTargetMatches(allocated, targets = {}) {
@@ -8403,6 +8439,52 @@ async function handleApi(request, response) {
       return;
     }
 
+    if (['GET', 'POST'].includes(request.method) && pathname === '/api/status-reports/pending') {
+      if (requireAdmin(response, auth.user, 'Apenas administradores podem consultar e cobrar pendências de Status Report.')) return;
+      const payload = request.method === 'POST' ? await readJsonBody(request) : null;
+      const currentMonth = monthKeyForAppDate();
+      const month = String(payload?.month ?? route.searchParams.get('month') ?? currentMonth);
+      if (!isStatusReportMonth(month) || month > currentMonth) {
+        sendError(response, 422, 'Selecione uma competência válida, até o mês atual.');
+        return;
+      }
+      const db = await readDatabaseCollections(['clients', 'allocateds', 'statusReports']);
+      const rows = pendingStatusReports(db, month, currentMonth);
+      if (request.method === 'GET') {
+        sendJson(response, 200, { month, rows: rows.map(({ allocatedId, consultantName, clientName, email, phone }) => ({
+          allocatedId, consultantName, clientName, canEmail: Boolean(email), canWhatsapp: Boolean(phone)
+        })) });
+        return;
+      }
+
+      const { channel, allocatedIds } = payload || {};
+      if (!['email', 'whatsapp'].includes(channel) || !Array.isArray(allocatedIds) || !allocatedIds.length
+        || !allocatedIds.every((id) => typeof id === 'string' && id.trim())) {
+        sendError(response, 422, 'Selecione os consultores e o canal de envio.');
+        return;
+      }
+      const smtp = channel === 'email' ? getSmtpConfigFromEnv() : null;
+      if (channel === 'email' && !isSmtpAccountConfigured(smtp)) {
+        sendError(response, 503, 'O envio por e-mail está indisponível.');
+        return;
+      }
+
+      const pendingById = new Map(rows.map((row) => [row.allocatedId, row]));
+      const allocationsById = new Map(db.allocateds.map((allocated) => [allocated.id, allocated]));
+      const results = [];
+      for (const allocatedId of new Set(allocatedIds)) {
+        const row = pendingById.get(allocatedId);
+        if (row) {
+          results.push(await notifyPendingStatusReport(row, month, channel, smtp));
+        } else {
+          results.push({ allocatedId, consultantName: allocationsById.get(allocatedId)?.consultant || 'Consultor',
+            status: 'no-longer-pending', detail: 'Sem pendência nesta competência.' });
+        }
+      }
+      sendJson(response, 200, { month, results });
+      return;
+    }
+
     if (request.method === 'GET' && /^\/api\/status-reports\/[^/]+\/whatsapp$/.test(pathname)) {
       if (requireAdmin(response, auth.user, 'Apenas administradores podem abrir mensagens de status.')) return;
       const db = await readDatabaseCollections(['clients', 'allocateds', 'statusReports', 'statusReportMessages']);
@@ -8487,8 +8569,10 @@ async function handleApi(request, response) {
         String(payload.referenceMonth || '').trim()
         && item.referenceMonth === String(payload.referenceMonth || '').trim()
         && (
-          (allocated && item.allocatedId === allocated.id)
-          || String(item.consultantEmail || '').trim().toLowerCase() === consultantEmail
+          allocated && item.allocatedId
+            ? item.allocatedId === allocated.id
+            : String(item.consultantEmail || '').trim().toLowerCase() === consultantEmail
+              && (!allocated || !item.clientId || item.clientId === allocated.clientId)
         )
       ))) {
         sendError(response, 409, 'Status report mensal ja existe para este consultor.');

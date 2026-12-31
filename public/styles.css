@@ -1259,6 +1259,43 @@ html,
   justify-content: start;
 }
 
+.status-report-pending-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+}
+
+.status-report-pending-controls label {
+  min-width: 180px;
+}
+
+#statusReportPendingSelected {
+  align-self: center;
+  color: var(--muted);
+}
+
+.status-report-pending-panel th:first-child {
+  width: 180px;
+}
+
+#statusReportPendingFeedback:not(:empty) {
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  margin-bottom: 16px;
+  padding: 12px 16px;
+}
+
+#statusReportPendingFeedback p:last-child {
+  margin-bottom: 0;
+}
+
+.status-report-pending-links {
+  max-height: 14rem;
+  overflow: auto;
+  padding-bottom: 4px;
+}
+
 .opportunity-filter-bar {
   grid-template-columns: 360px 360px;
   justify-content: start;
